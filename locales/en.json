@@ -43,6 +43,8 @@
   "dark": "Dark",
   "language_label": "Language",
   "reduced_motion": "Reduce animations",
+  "show_splash_on_launch": "Show splash screen on launch",
+  "show_splash_from_tray": "Show splash screen when opening from tray",
   "drive_settings": "Drive and safety",
   "idle_label": "Lock after inactivity",
   "never": "Manually",

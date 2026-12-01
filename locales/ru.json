@@ -43,6 +43,8 @@
   "dark": "Тёмная",
   "language_label": "Язык",
   "reduced_motion": "Уменьшить анимацию",
+  "show_splash_on_launch": "Показывать заставку при запуске",
+  "show_splash_from_tray": "Показывать заставку при открытии из трея",
   "drive_settings": "Диск и защита",
   "idle_label": "Блокировка при бездействии",
   "never": "Вручную",

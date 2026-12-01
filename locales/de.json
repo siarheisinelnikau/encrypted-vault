@@ -43,6 +43,8 @@
   "dark": "Dunkel",
   "language_label": "Sprache",
   "reduced_motion": "Animationen reduzieren",
+  "show_splash_on_launch": "Startbildschirm beim Programmstart anzeigen",
+  "show_splash_from_tray": "Startbildschirm beim Öffnen aus dem Infobereich anzeigen",
   "drive_settings": "Laufwerk und Sicherheit",
   "idle_label": "Bei Inaktivität sperren",
   "never": "Manuell",

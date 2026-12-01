@@ -8,9 +8,11 @@ fn main() {
             encrypted_vault::updates::apply_update_from_args(&args)
         } else if args.get(1).is_some_and(|a| a == "--screenshot") {
             encrypted_vault::ui::screenshot(&args)
+        } else if args.len() == 2 && args[1] == "--tray" {
+            encrypted_vault::ui::run_in_tray()
         } else if args.len() > 1 {
             eprintln!(
-                "Usage: EncryptedVault.exe [--screenshot ABSOLUTE.png splash|home|empty|settings|create|open|unlock en|ru|fr|de|es|it light|dark]"
+                "Usage: EncryptedVault.exe [--tray | --screenshot ABSOLUTE.png splash|home|empty|settings|create|open|unlock en|ru|fr|de|es|it light|dark]"
             );
             return;
         } else {

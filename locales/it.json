@@ -43,6 +43,8 @@
   "dark": "Scuro",
   "language_label": "Lingua",
   "reduced_motion": "Riduci animazioni",
+  "show_splash_on_launch": "Mostra la schermata iniziale all’avvio",
+  "show_splash_from_tray": "Mostra la schermata iniziale quando si apre dall’area di notifica",
   "drive_settings": "Disco e sicurezza",
   "idle_label": "Blocca dopo inattività",
   "never": "Manualmente",

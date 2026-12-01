@@ -3,7 +3,7 @@
 use super::{
     ACK, BROWSE, CHECK, CONFIRM, CREATE, DOWNLOAD, EMPTY_HINT, EMPTY_TITLE, FORGET, IDLE, LANGUAGE,
     LIST, MESSAGE, OPEN, OPEN_DRIVE, PASSWORD, PATH, PRIMARY, Placement, QUIT, RECOVERY, REDUCED,
-    SS_LEFT, STARTUP, SUBMIT, THEME, Ui, UpdateView, wide,
+    SPLASH_LAUNCH, SPLASH_TRAY, SS_LEFT, STARTUP, SUBMIT, THEME, Ui, UpdateView, wide,
 };
 use crate::{
     preferences::{Language, Theme},
@@ -172,9 +172,9 @@ impl Ui {
     }
     pub(super) fn settings_page(&mut self) {
         self.title("settings");
-        self.label(self.t("appearance"), 28, 156, -56, 22, false);
-        self.label(self.t("language_label"), 28, 183, 280, 22, false);
-        self.label(self.t("theme_label"), 340, 183, -368, 22, false);
+        self.label(self.t("appearance"), 28, 149, -56, 22, false);
+        self.label(self.t("language_label"), 28, 174, 280, 22, false);
+        self.label(self.t("theme_label"), 340, 174, -368, 22, false);
         self.combo(
             LANGUAGE,
             &Language::ALL.map(|l| l.native_name().to_string()),
@@ -183,7 +183,7 @@ impl Ui {
                 .position(|l| *l == self.snapshot.preferences.language)
                 .unwrap_or(0),
             28,
-            206,
+            196,
             280,
         );
         self.combo(
@@ -191,20 +191,34 @@ impl Ui {
             &[self.t("light").into(), self.t("dark").into()],
             (self.snapshot.preferences.theme == Theme::Dark) as usize,
             340,
-            206,
+            196,
             -368,
         );
         self.checkbox(
             REDUCED,
             "reduced_motion",
             self.snapshot.preferences.reduced_motion,
-            247,
+            230,
+            26,
+        );
+        self.checkbox(
+            SPLASH_LAUNCH,
+            "show_splash_on_launch",
+            self.snapshot.preferences.show_splash_on_launch,
+            256,
+            26,
+        );
+        self.checkbox(
+            SPLASH_TRAY,
+            "show_splash_from_tray",
+            self.snapshot.preferences.show_splash_from_tray,
+            282,
             32,
         );
-        self.label(self.t("drive_settings"), 28, 293, -56, 22, false);
-        self.label(self.t("drive_label"), 28, 321, 168, 22, true);
-        self.drive_combo(344);
-        self.label(self.t("idle_label"), 228, 321, -256, 22, true);
+        self.label(self.t("drive_settings"), 28, 325, -56, 22, false);
+        self.label(self.t("drive_label"), 28, 350, 168, 22, true);
+        self.drive_combo(372);
+        self.label(self.t("idle_label"), 228, 350, -256, 22, true);
         let idle_keys = [
             "never",
             "minutes_5",
@@ -220,7 +234,7 @@ impl Ui {
                 .position(|v| *v == self.snapshot.preferences.idle_minutes)
                 .unwrap_or(0),
             228,
-            344,
+            372,
             -256,
         );
         self.label(
@@ -230,9 +244,9 @@ impl Ui {
                 "runtime_missing"
             }),
             28,
-            384,
+            410,
             -56,
-            44,
+            40,
             true,
         );
         self.label(
@@ -243,7 +257,7 @@ impl Ui {
                 updates::VERSION
             ),
             28,
-            438,
+            455,
             -56,
             28,
             false,
@@ -252,11 +266,11 @@ impl Ui {
             STARTUP,
             "startup_updates",
             self.snapshot.preferences.startup_updates,
-            466,
+            481,
             32,
         );
-        self.button(CHECK, "check_updates", 28, 508, 276, 42);
-        self.button(DOWNLOAD, "download_install", -340, 508, 312, 42);
+        self.button(CHECK, "check_updates", 28, 518, 276, 42);
+        self.button(DOWNLOAD, "download_install", -340, 518, 312, 42);
         unsafe {
             if !matches!(self.update, UpdateView::Available(_)) || !self.snapshot.mounted.is_empty()
             {
@@ -276,7 +290,7 @@ impl Ui {
             SS_LEFT,
             Placement {
                 x: 28,
-                y: 561,
+                y: 571,
                 w: -56,
                 h: 72,
             },

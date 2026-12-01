@@ -6,7 +6,7 @@ Encrypted Vault opens a password-protected vault as a drive in Windows File Expl
 
 ## Settings
 
-Settings include the language, theme, reduced motion, preferred drive letter, and optional locking after inactivity. The Updates section shows the installed version and controls automatic and manual update checks.
+Settings include the language, theme, reduced motion, preferred drive letter, and optional locking after inactivity. Choose independently whether to show the splash on launch or when reopening from the notification area. A visible launch shows the splash by default. Launch `EncryptedVault.exe --tray` to start in the notification area without opening a window. The Updates section shows the installed version and controls automatic and manual update checks.
 
 ![Settings showing appearance, drive options, and updates](docs/screenshots/settings.png)
 

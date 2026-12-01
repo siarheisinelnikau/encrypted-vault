@@ -32,8 +32,11 @@ impl Drop for Instance {
     }
 }
 
-pub(super) fn acquire() -> Result<Option<Instance>> {
+pub(super) fn acquire(activate_existing: bool) -> Result<Option<Instance>> {
     let name = wide(MUTEX_NAME);
+    if !activate_existing {
+        return claim(&name);
+    }
     let class = class_name();
     let deadline = Instant::now() + HANDOFF_LIMIT;
     loop {

@@ -43,6 +43,8 @@
   "dark": "Sombre",
   "language_label": "Langue",
   "reduced_motion": "Réduire les animations",
+  "show_splash_on_launch": "Afficher l’écran de démarrage au lancement",
+  "show_splash_from_tray": "Afficher l’écran de démarrage à l’ouverture depuis la zone de notification",
   "drive_settings": "Disque et sécurité",
   "idle_label": "Verrouiller après inactivité",
   "never": "Manuellement",

@@ -179,7 +179,7 @@ impl Ui {
             GetClientRect(self.hwnd, &mut rect);
             FillRect(dc, &rect, self.background);
             self.paints += 1;
-            if self.page == Page::Splash {
+            if self.showing_splash() {
                 self.draw_splash(dc, rect);
                 return;
             }

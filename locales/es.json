@@ -43,6 +43,8 @@
   "dark": "Oscuro",
   "language_label": "Idioma",
   "reduced_motion": "Reducir animaciones",
+  "show_splash_on_launch": "Mostrar la pantalla de inicio al iniciar la aplicación",
+  "show_splash_from_tray": "Mostrar la pantalla de inicio al abrir desde la bandeja del sistema",
   "drive_settings": "Unidad y seguridad",
   "idle_label": "Bloquear tras inactividad",
   "never": "Manualmente",

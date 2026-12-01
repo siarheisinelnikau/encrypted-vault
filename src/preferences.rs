@@ -64,6 +64,8 @@ pub struct Preferences {
     pub language: Language,
     pub theme: Theme,
     pub reduced_motion: bool,
+    pub show_splash_on_launch: bool,
+    pub show_splash_from_tray: bool,
     pub startup_updates: bool,
     pub preferred_letter: char,
     pub idle_minutes: u32,
@@ -75,6 +77,8 @@ impl Default for Preferences {
             language: Language::En,
             theme: Theme::Light,
             reduced_motion: false,
+            show_splash_on_launch: true,
+            show_splash_from_tray: false,
             startup_updates: true,
             preferred_letter: 'V',
             idle_minutes: 0,
@@ -160,5 +164,36 @@ mod tests {
         std::fs::write(&path, b"broken preferences").unwrap();
         assert!(Preferences::load(&path).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"broken preferences");
+    }
+
+    #[test]
+    fn existing_settings_keep_their_values_and_inherit_splash_defaults() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("preferences.json");
+        fs::write(&path, br#"{"language":"fr","theme":"dark","reduced_motion":true,"startup_updates":false,"preferred_letter":"W","idle_minutes":15}"#).unwrap();
+        let p = Preferences::load(&path).unwrap();
+        assert!(p.show_splash_on_launch);
+        assert!(!p.show_splash_from_tray);
+        assert_eq!(p.language, Language::Fr);
+        assert_eq!(p.theme, Theme::Dark);
+        assert_eq!(p.preferred_letter, 'W');
+        assert_eq!(p.idle_minutes, 15);
+        assert!(p.reduced_motion);
+        assert!(!p.startup_updates);
+    }
+
+    #[test]
+    fn splash_choices_survive_reload_in_all_four_combinations() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("preferences.json");
+        for (launch, from_tray) in [(true, false), (true, true), (false, true), (false, false)] {
+            let mut p = Preferences::load(&path).unwrap();
+            p.show_splash_on_launch = launch;
+            p.show_splash_from_tray = from_tray;
+            p.save(&path).unwrap();
+            let p = Preferences::load(&path).unwrap();
+            assert_eq!(p.show_splash_on_launch, launch);
+            assert_eq!(p.show_splash_from_tray, from_tray);
+        }
     }
 }

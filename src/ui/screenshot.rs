@@ -119,6 +119,7 @@ pub fn screenshot(args: &[std::ffi::OsString]) -> Result<()> {
             drive_available: false,
             backend: None,
             page,
+            tray_splash: None,
             selected: 0,
             path: if screen == "open" {
                 "C:\\Vault fixtures\\Personal"

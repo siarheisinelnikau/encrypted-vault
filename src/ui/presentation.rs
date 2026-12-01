@@ -10,6 +10,13 @@ pub(super) enum Page {
     Unlock(usize),
     Settings,
 }
+
+#[derive(Clone, Copy)]
+pub(super) enum TrayOpen {
+    Current,
+    Home,
+    Settings,
+}
 #[derive(Clone)]
 pub(super) enum UpdateView {
     Idle,
