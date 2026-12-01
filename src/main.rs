@@ -12,7 +12,7 @@ fn main() {
             encrypted_vault::ui::run_in_tray()
         } else if args.len() > 1 {
             eprintln!(
-                "Usage: EncryptedVault.exe [--tray | --screenshot ABSOLUTE.png splash|home|empty|settings|create|open|unlock en|ru|fr|de|es|it light|dark]"
+                "Usage: EncryptedVault.exe [--tray | --screenshot ABSOLUTE.png splash|splash-start|splash-reveal|splash-handoff|home|empty|settings|create|open|unlock en|ru|fr|de|es|it light|dark]"
             );
             return;
         } else {

@@ -2,6 +2,7 @@
   "app_title": "Encrypted Vault",
   "tagline": "Vos fichiers privés, un disque familier.",
   "starting": "Préparation de vos coffres…",
+  "splash_skip": "Cliquez ou appuyez sur Échap pour passer",
   "home_title": "Vos coffres",
   "home_hint": "Déverrouillez un coffre pour l’utiliser dans vos applications.",
   "empty_title": "Un espace privé pour vos fichiers",

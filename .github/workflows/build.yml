@@ -16,7 +16,10 @@ jobs:
       - run: cargo test --locked --all-targets --jobs 2 -- --test-threads=2
       - run: ./tools/package.ps1
         shell: pwsh
-      - run: python tools/verify_pe.py dist/EncryptedVault-v0.1.0.exe
+      - run: |
+          $version = (cargo metadata --locked --offline --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          python tools/verify_pe.py "dist/EncryptedVault-v$version.exe"
+        shell: pwsh
       - uses: actions/upload-artifact@v4
         with:
           name: EncryptedVault-windows

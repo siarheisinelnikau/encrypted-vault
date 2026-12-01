@@ -1,10 +1,10 @@
 //! View state and user-facing update status, independent of Win32 controls.
 
 use crate::{i18n::text, preferences::Language, updates};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Page {
-    Splash,
     Home,
     Add(bool),
     Unlock(usize),
@@ -16,6 +16,38 @@ pub(super) enum TrayOpen {
     Current,
     Home,
     Settings,
+}
+
+pub(super) const SPLASH_DURATION: Duration = Duration::from_millis(1320);
+
+#[derive(Clone, Copy)]
+pub(super) enum Splash {
+    Live {
+        destination: TrayOpen,
+        animate: bool,
+        first_frame: Option<Instant>,
+    },
+    Capture(Duration),
+}
+
+impl Splash {
+    pub(super) fn live(destination: TrayOpen, animate: bool) -> Self {
+        Self::Live {
+            destination,
+            animate,
+            first_frame: None,
+        }
+    }
+
+    pub(super) fn time(self, now: Instant) -> Duration {
+        match self {
+            Self::Live { animate: false, .. } => Duration::from_millis(880),
+            Self::Live { first_frame, .. } => {
+                first_frame.map_or(Duration::ZERO, |start| now - start)
+            }
+            Self::Capture(time) => time,
+        }
+    }
 }
 #[derive(Clone)]
 pub(super) enum UpdateView {

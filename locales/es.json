@@ -2,6 +2,7 @@
   "app_title": "Encrypted Vault",
   "tagline": "Archivos privados. Una unidad familiar.",
   "starting": "Preparando tus bóvedas…",
+  "splash_skip": "Haz clic o pulsa Esc para omitir",
   "home_title": "Tus bóvedas",
   "home_hint": "Desbloquea una bóveda para usarla en tus aplicaciones.",
   "empty_title": "Un espacio privado para tus archivos",

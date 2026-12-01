@@ -1,7 +1,7 @@
 //! Resources, palette, and CPU drawing for the native window.
 
 use super::{
-    CHECK, CREATE, DOWNLOAD, LIST, OPEN_DRIVE, PRIMARY, Page, SUBMIT, Ui, UpdateView, wide,
+    CHECK, CREATE, DOWNLOAD, LIST, OPEN_DRIVE, PRIMARY, Page, SUBMIT, Ui, UpdateView, splash, wide,
 };
 use crate::{error::Result, preferences::Theme};
 use std::ptr;
@@ -169,7 +169,11 @@ impl Ui {
         unsafe {
             let mut paint = PAINTSTRUCT::default();
             let dc = BeginPaint(self.hwnd, &mut paint);
-            self.draw_background(dc);
+            if self.showing_splash() {
+                splash::paint_buffered(self, dc);
+            } else {
+                self.draw_background(dc);
+            }
             EndPaint(self.hwnd, &paint);
         }
     }
@@ -179,10 +183,6 @@ impl Ui {
             GetClientRect(self.hwnd, &mut rect);
             FillRect(dc, &rect, self.background);
             self.paints += 1;
-            if self.showing_splash() {
-                self.draw_splash(dc, rect);
-                return;
-            }
             SetBkMode(dc, TRANSPARENT as i32);
             SetTextColor(dc, self.palette().text);
             SelectObject(dc, self.title_font);
@@ -203,7 +203,7 @@ impl Ui {
                 right: rect.right - self.scale(196),
                 bottom: self.scale(56),
             };
-            let value = wide("Encrypted Vault");
+            let value = wide(self.t("app_title"));
             DrawTextW(
                 dc,
                 value.as_ptr(),
@@ -233,6 +233,10 @@ impl Ui {
             LineTo(dc, rect.right - self.scale(28), self.scale(94));
             SelectObject(dc, old);
             DeleteObject(pen);
+            if let Some(playback) = self.splash {
+                splash::draw(self, dc, rect, playback.time(std::time::Instant::now()));
+                return;
+            }
             if let Some(start) = self.animation {
                 let fraction = (start.elapsed().as_secs_f32() / 0.18).min(1.0);
                 let width = ((rect.right - self.scale(56)) as f32
@@ -250,55 +254,6 @@ impl Ui {
             if self.page == Page::Home && self.snapshot.preferences.vaults.is_empty() {
                 self.draw_empty_panel(dc, rect.right);
             }
-        }
-    }
-
-    fn draw_splash(&self, dc: HDC, client: RECT) {
-        let icon = self.scale(80);
-        let top = (client.bottom / 2 - self.scale(94)).max(self.scale(16));
-        let mut title = RECT {
-            left: self.scale(24),
-            top: top + self.scale(100),
-            right: client.right - self.scale(24),
-            bottom: top + self.scale(136),
-        };
-        let mut status = RECT {
-            top: title.bottom + self.scale(6),
-            bottom: title.bottom + self.scale(36),
-            ..title
-        };
-        // SAFETY: the active GDI context and resources belong to this window for this draw.
-        unsafe {
-            DrawIconEx(
-                dc,
-                (client.right - icon) / 2,
-                top,
-                self.icon,
-                icon,
-                icon,
-                0,
-                ptr::null_mut(),
-                DI_NORMAL,
-            );
-            SetBkMode(dc, TRANSPARENT as i32);
-            SetTextColor(dc, self.palette().text);
-            SelectObject(dc, self.title_font);
-            DrawTextW(
-                dc,
-                wide(self.t("app_title")).as_ptr(),
-                -1,
-                &mut title,
-                DT_CENTER | DT_SINGLELINE,
-            );
-            SetTextColor(dc, self.palette().muted);
-            SelectObject(dc, self.font);
-            DrawTextW(
-                dc,
-                wide(self.t("starting")).as_ptr(),
-                -1,
-                &mut status,
-                DT_CENTER | DT_SINGLELINE,
-            );
         }
     }
 

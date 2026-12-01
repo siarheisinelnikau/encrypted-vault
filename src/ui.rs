@@ -3,10 +3,11 @@ mod appearance;
 mod instance;
 mod presentation;
 mod screenshot;
+mod splash;
 mod views;
 
 use appearance::{Icons, Palette};
-use presentation::{Page, TrayOpen, UpdateView};
+use presentation::{Page, SPLASH_DURATION, Splash, TrayOpen, UpdateView};
 pub use screenshot::screenshot;
 
 use crate::{
@@ -35,7 +36,7 @@ use windows_sys::Win32::{
     UI::{
         Controls::*,
         HiDpi::*,
-        Input::KeyboardAndMouse::{EnableWindow, SetFocus},
+        Input::KeyboardAndMouse::{EnableWindow, SetFocus, VK_ESCAPE, VK_RETURN, VK_SPACE},
         Shell::*,
         WindowsAndMessaging::*,
     },
@@ -46,9 +47,10 @@ const WAKE: u32 = WM_APP + 1;
 const RESTORE: u32 = WM_APP + 2;
 const TRAY: u32 = WM_APP + 3;
 const EXIT: u32 = WM_APP + 4;
-const FINISH_TRAY_SPLASH: u32 = WM_APP + 5;
+const FINISH_SPLASH: u32 = WM_APP + 5;
 const SS_LEFT: u32 = 0;
 const ANIMATION: usize = 1;
+const SPLASH_TIMER: usize = 2;
 const PRIMARY: u16 = 100;
 const OPEN_DRIVE: u16 = 101;
 const CREATE: u16 = 102;
@@ -112,7 +114,7 @@ struct Ui {
     drive_available: bool,
     backend: Option<Backend>,
     page: Page,
-    tray_splash: Option<TrayOpen>,
+    splash: Option<Splash>,
     selected: usize,
     path: String,
     message: &'static str,
@@ -160,7 +162,7 @@ impl Ui {
         self.capture_mode || unsafe { IsWindowVisible(self.hwnd) != 0 && IsIconic(self.hwnd) == 0 }
     }
     fn showing_splash(&self) -> bool {
-        self.page == Page::Splash || self.tray_splash.is_some()
+        self.splash.is_some()
     }
     fn handle(&self, id: u16) -> HWND {
         self.controls.get(&id).map_or(ptr::null_mut(), |c| c.hwnd)
@@ -389,7 +391,6 @@ impl Ui {
             36,
         );
         match self.page {
-            Page::Splash => unreachable!("splash has no child controls"),
             Page::Home => self.home(),
             Page::Add(create) => self.add_page(create),
             Page::Unlock(index) => self.unlock_page(index),
@@ -853,10 +854,6 @@ impl Ui {
                     if !self.message_error && !drive_available {
                         self.message = "runtime_missing";
                     }
-                    if self.page == Page::Splash {
-                        self.page = Page::Home;
-                        rebuild = true;
-                    }
                     self.update_tray();
                     if matches!(self.update, UpdateView::Idle)
                         && updates::startup_check_enabled(&self.snapshot.preferences)
@@ -1014,18 +1011,52 @@ impl Ui {
         }
     }
     fn open_from_tray(&mut self, open: TrayOpen) {
-        if self.tray_splash.is_some() {
-            self.tray_splash = Some(open);
+        if self.showing_splash() {
+            self.stop_splash();
+            self.restore(open);
         } else if !self.visible() && self.snapshot.preferences.show_splash_from_tray {
             self.setup_resources();
             self.clear_controls();
             self.dirty = true;
-            self.tray_splash = Some(open);
+            self.splash = Some(Splash::live(open, self.motion_enabled()));
             self.show_window();
-            // WM_PAINT schedules the requested view after drawing the branded frame.
             unsafe { InvalidateRect(self.hwnd, ptr::null(), 0) };
         } else {
             self.restore(open);
+        }
+    }
+    fn motion_enabled(&self) -> bool {
+        self.system_motion && !self.snapshot.preferences.reduced_motion
+    }
+    fn splash_painted(&mut self) {
+        if let Some(Splash::Live {
+            animate,
+            first_frame,
+            ..
+        }) = &mut self.splash
+            && first_frame.is_none()
+        {
+            *first_frame = Some(Instant::now());
+            // The UI thread paints at most 30 FPS for this finite sequence.
+            unsafe {
+                if !*animate || SetTimer(self.hwnd, SPLASH_TIMER, 33, None) == 0 {
+                    *animate = false;
+                    PostMessageW(self.hwnd, FINISH_SPLASH, 0, 0);
+                }
+            }
+        }
+    }
+    fn stop_splash(&mut self) -> Option<TrayOpen> {
+        let Some(Splash::Live { destination, .. }) = self.splash.take() else {
+            return None;
+        };
+        unsafe { KillTimer(self.hwnd, SPLASH_TIMER) };
+        self.dirty = true;
+        Some(destination)
+    }
+    fn finish_splash(&mut self) {
+        if let Some(destination) = self.stop_splash() {
+            self.open_view(destination);
         }
     }
     fn tray_menu(&mut self) {
@@ -1165,8 +1196,19 @@ unsafe fn dispatch_window(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPAR
             }
             0
         }
+        WM_LBUTTONDOWN if ui.showing_splash() => {
+            ui.finish_splash();
+            0
+        }
+        WM_KEYDOWN
+            if ui.showing_splash()
+                && [VK_ESCAPE, VK_RETURN, VK_SPACE].contains(&(wparam as u16)) =>
+        {
+            ui.finish_splash();
+            0
+        }
         WM_CLOSE => {
-            ui.tray_splash = None;
+            ui.stop_splash();
             if ui.tray_added {
                 unsafe {
                     KillTimer(hwnd, ANIMATION);
@@ -1182,7 +1224,7 @@ unsafe fn dispatch_window(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPAR
         }
         WM_SIZE => {
             if wparam == SIZE_MINIMIZED as usize {
-                ui.tray_splash = None;
+                ui.stop_splash();
                 unsafe {
                     KillTimer(hwnd, ANIMATION);
                 }
@@ -1199,6 +1241,7 @@ unsafe fn dispatch_window(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPAR
         }
         WM_SHOWWINDOW => {
             if wparam == 0 {
+                ui.stop_splash();
                 unsafe {
                     KillTimer(hwnd, ANIMATION);
                 }
@@ -1260,12 +1303,22 @@ unsafe fn dispatch_window(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPAR
             }
             0
         }
+        WM_TIMER if wparam == SPLASH_TIMER => {
+            if !ui.visible() {
+                ui.stop_splash();
+            } else if let Some(splash) = ui.splash {
+                if splash.time(Instant::now()) >= SPLASH_DURATION {
+                    ui.finish_splash();
+                } else {
+                    unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
+                }
+            }
+            0
+        }
         WM_PAINT => {
             if ui.visible() {
                 ui.paint();
-                if ui.tray_splash.is_some() {
-                    unsafe { PostMessageW(hwnd, FINISH_TRAY_SPLASH, 0, 0) };
-                }
+                ui.splash_painted();
             } else {
                 unsafe {
                     ValidateRect(hwnd, ptr::null());
@@ -1273,9 +1326,16 @@ unsafe fn dispatch_window(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPAR
             }
             0
         }
-        FINISH_TRAY_SPLASH => {
-            if let Some(open) = ui.tray_splash.take() {
-                ui.open_view(open);
+        FINISH_SPLASH => {
+            if matches!(
+                ui.splash,
+                Some(Splash::Live {
+                    animate: false,
+                    first_frame: Some(_),
+                    ..
+                })
+            ) {
+                ui.finish_splash();
             }
             0
         }
@@ -1315,6 +1375,7 @@ unsafe fn dispatch_window(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPAR
             ui.surface as isize
         }
         WM_DESTROY => {
+            ui.stop_splash();
             ui.clear_secrets();
             unsafe {
                 KillTimer(hwnd, ANIMATION);
@@ -1391,7 +1452,12 @@ fn run_with_visibility(start_in_tray: bool) -> Result<()> {
             0,
         );
     }
-    let show_splash = !start_in_tray && preferences.show_splash_on_launch;
+    let splash = (!start_in_tray && preferences.show_splash_on_launch).then(|| {
+        Splash::live(
+            TrayOpen::Current,
+            system_motion != 0 && !preferences.reduced_motion,
+        )
+    });
     let ui = Box::new(UiCell {
         state: RefCell::new(Ui {
             hwnd: ptr::null_mut(),
@@ -1410,12 +1476,8 @@ fn run_with_visibility(start_in_tray: bool) -> Result<()> {
             },
             drive_available: false,
             backend: None,
-            page: if show_splash {
-                Page::Splash
-            } else {
-                Page::Home
-            },
-            tray_splash: None,
+            page: Page::Home,
+            splash,
             selected: 0,
             path: String::new(),
             message: initial_message,
@@ -1465,14 +1527,6 @@ fn run_with_visibility(start_in_tray: bool) -> Result<()> {
     if hwnd.is_null() {
         return Err(std::io::Error::last_os_error().into());
     }
-    unsafe {
-        SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, small_icon as isize);
-        SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, icon as isize);
-        if !start_in_tray {
-            ShowWindow(hwnd, SW_SHOW);
-            UpdateWindow(hwnd);
-        }
-    }
     let wake_hwnd = hwnd as usize;
     {
         let mut state = ui.state.borrow_mut();
@@ -1484,13 +1538,22 @@ fn run_with_visibility(start_in_tray: bool) -> Result<()> {
             },
         ));
     }
+    unsafe {
+        SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, small_icon as isize);
+        SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, icon as isize);
+        if !start_in_tray {
+            ShowWindow(hwnd, SW_SHOW);
+            UpdateWindow(hwnd);
+        }
+    }
     let mut message = MSG::default();
     loop {
         let result = unsafe { GetMessageW(&mut message, ptr::null_mut(), 0, 0) };
         if result <= 0 {
             break;
         }
-        if unsafe { IsDialogMessageW(hwnd, &message) } == 0 {
+        let showing_splash = ui.state.borrow().showing_splash();
+        if showing_splash || unsafe { IsDialogMessageW(hwnd, &message) } == 0 {
             unsafe {
                 TranslateMessage(&message);
                 DispatchMessageW(&message);

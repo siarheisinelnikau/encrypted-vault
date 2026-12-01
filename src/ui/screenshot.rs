@@ -1,8 +1,8 @@
 //! Isolated render-save-exit using the application’s actual Win32 controls and GDI resources.
 
 use super::{
-    CONFIRM, DRIVE, IDLE, Icons, LANGUAGE, PASSWORD, PATH, Page, THEME, Ui, UiCell, UpdateView,
-    wide, window_proc,
+    CONFIRM, DRIVE, IDLE, Icons, LANGUAGE, PASSWORD, PATH, Page, Splash, THEME, Ui, UiCell,
+    UpdateView, wide, window_proc,
 };
 use crate::{
     app::Snapshot,
@@ -42,8 +42,15 @@ pub fn screenshot(args: &[std::ffi::OsString]) -> Result<()> {
         return Err(VaultError::InvalidPath);
     }
     let screen = args[3].to_str().ok_or(VaultError::InvalidPath)?;
+    let splash = match screen {
+        "splash-start" => Some(0),
+        "splash" | "splash-reveal" => Some(940),
+        "splash-handoff" => Some(1210),
+        _ => None,
+    }
+    .map(|ms| Splash::Capture(Duration::from_millis(ms)));
     let page = match screen {
-        "splash" => Page::Splash,
+        _ if splash.is_some() => Page::Home,
         "home" | "empty" => Page::Home,
         "settings" => Page::Settings,
         "create" => Page::Add(true),
@@ -119,7 +126,7 @@ pub fn screenshot(args: &[std::ffi::OsString]) -> Result<()> {
             drive_available: false,
             backend: None,
             page,
-            tray_splash: None,
+            splash,
             selected: 0,
             path: if screen == "open" {
                 "C:\\Vault fixtures\\Personal"
