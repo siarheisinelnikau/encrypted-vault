@@ -10,7 +10,7 @@ fn main() {
             encrypted_vault::ui::screenshot(&args)
         } else if args.len() > 1 {
             eprintln!(
-                "Usage: EncryptedVault.exe [--screenshot ABSOLUTE.png home|empty|settings|create|unlock en|ru|fr|de|es|it light|dark]"
+                "Usage: EncryptedVault.exe [--screenshot ABSOLUTE.png splash|home|empty|settings|create|open|unlock en|ru|fr|de|es|it light|dark]"
             );
             return;
         } else {

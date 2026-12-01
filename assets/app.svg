@@ -1,1 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="3" y="3" width="94" height="94" rx="22" fill="#584add"/><path d="M35 46V35a15 15 0 0 1 30 0v11" fill="none" stroke="white" stroke-width="8"/><rect x="23.5" y="38.5" width="53" height="43" rx="6.5" fill="white"/><path d="M50 49a6.5 6.5 0 0 0-2.6 12.5v7.3h5.2v-7.3A6.5 6.5 0 0 0 50 49" fill="#584add"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Encrypted Vault">
+  <rect x="3" y="3" width="94" height="94" rx="21" fill="#1f564e"/>
+  <rect x="19" y="23" width="62" height="54" rx="12" fill="#e6f2ee"/>
+  <rect x="27" y="31" width="46" height="38" rx="4.5" fill="#1f564e"/>
+  <path d="M46 46h22v8H46z" fill="#e6f2ee"/>
+  <circle cx="46" cy="50" r="13.9" fill="#e6f2ee"/>
+  <circle cx="46" cy="50" r="5.7" fill="#1f564e"/>
+</svg>

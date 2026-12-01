@@ -24,6 +24,9 @@ pub struct Snapshot {
     pub mounted: BTreeMap<PathBuf, char>,
 }
 pub enum Event {
+    Started {
+        drive_available: bool,
+    },
     Finished {
         snapshot: Snapshot,
         message: &'static str,
@@ -219,6 +222,9 @@ impl Backend {
                     settings,
                     mounts: BTreeMap::new(),
                 };
+                worker.send(Event::Started {
+                    drive_available: crate::dokan::runtime_present(),
+                });
                 let mut idle_warned = BTreeSet::new();
                 loop {
                     let command = if controller.preferences.idle_minutes == 0

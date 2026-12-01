@@ -1,4 +1,4 @@
-"""Reproducible original lock artwork. No imaging dependencies or GUI launch."""
+"""Render the original vault-door icon without imaging dependencies."""
 from pathlib import Path
 import binascii
 import struct
@@ -12,16 +12,18 @@ def rounded(x, y, left, top, right, bottom, radius):
     return left <= x <= right and top <= y <= bottom and dx * dx + dy * dy <= radius * radius
 
 def pixel(x, y):
-    if not rounded(x, y, .03, .03, .97, .97, .22):
+    if not rounded(x, y, .03, .03, .97, .97, .21):
         return (0, 0, 0, 0)
-    color = (88, 74, 221, 255)
-    shackle = .105 <= ((x-.5)**2 + (y-.35)**2)**.5 <= .19 and y <= .42
-    shackle = shackle or (.31 <= x <= .395 or .605 <= x <= .69) and .35 <= y <= .46
-    if shackle or rounded(x, y, .235, .385, .765, .815, .065):
-        color = (255, 255, 255, 255)
-    if (x-.5)**2 + (y-.555)**2 <= .065**2 or (.474 <= x <= .526 and .555 <= y <= .688):
-        color = (88, 74, 221, 255)
-    return color
+    case = (31, 86, 78, 255)
+    door = (230, 242, 238, 255)
+    if not rounded(x, y, .19, .23, .81, .77, .12):
+        return case
+    if not rounded(x, y, .27, .31, .73, .69, .045):
+        return door
+    distance = (x - .46) ** 2 + (y - .50) ** 2
+    if distance >= .057 ** 2 and (distance <= .139 ** 2 or .46 <= x <= .68 and .46 <= y <= .54):
+        return door
+    return case
 
 def chunk(kind, data):
     return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', binascii.crc32(kind + data) & 0xffffffff)
@@ -38,7 +40,7 @@ def png(size):
     return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', size,size,8,6,0,0,0)) + chunk(b'IDAT', zlib.compress(bytes(rows),9)) + chunk(b'IEND', b'')
 
 if __name__ == '__main__':
-    sizes = [16, 24, 32, 48, 64, 128, 256]
+    sizes = [16, 20, 24, 32, 40, 48, 64, 80, 96, 128, 256]
     images = [png(size) for size in sizes]
     offset = 6 + 16 * len(sizes)
     ico = bytearray(struct.pack('<HHH', 0, 1, len(sizes)))

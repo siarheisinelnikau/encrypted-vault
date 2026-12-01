@@ -1,6 +1,7 @@
 {
   "app_title": "Encrypted Vault",
   "tagline": "File privati. Un disco familiare.",
+  "starting": "Preparazione dei tuoi archivi protetti…",
   "home_title": "Le tue casseforti",
   "home_hint": "Sblocca una cassaforte per usarla nelle tue app.",
   "empty_title": "Uno spazio privato per i tuoi file",

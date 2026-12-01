@@ -1,0 +1,21 @@
+# Encrypted Vault
+
+Encrypted Vault opens a password-protected vault as a drive in Windows File Explorer. Create a vault or select an existing vault folder, then unlock it with its password. Locking disconnects the drive and leaves the files encrypted in the backing folder.
+
+![Vault list showing two locked vaults](docs/screenshots/vaults.png)
+
+## Settings
+
+Settings include the language, theme, reduced motion, preferred drive letter, and optional locking after inactivity. The Updates section shows the installed version and controls automatic and manual update checks.
+
+![Settings showing appearance, drive options, and updates](docs/screenshots/settings.png)
+
+## Build on Windows
+
+Use the x64 MSVC Rust toolchain with the Windows SDK installed.
+
+```powershell
+cargo build --locked --release
+```
+
+The executable is `target/release/EncryptedVault.exe`. Mounting requires the separately installed Dokany 2.3.1 or later runtime. Keep a backup of the complete locked vault folder and its password. The app cannot reset a vault password.

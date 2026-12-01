@@ -1,6 +1,7 @@
 {
   "app_title": "Encrypted Vault",
   "tagline": "Private files. A familiar drive.",
+  "starting": "Preparing your vaults…",
   "home_title": "Your vaults",
   "home_hint": "Unlock a vault to use it in Explorer and your apps.",
   "empty_title": "A private place for your files",
