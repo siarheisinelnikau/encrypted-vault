@@ -1,8 +1,7 @@
 //! Isolated render-save-exit using the application’s actual Win32 controls and GDI resources.
 
 use super::{
-    CONFIRM, DRIVE, IDLE, Icons, LANGUAGE, PASSWORD, PATH, Page, Splash, THEME, Ui, UiCell,
-    UpdateView, wide, window_proc,
+    CONFIRM, Icons, PASSWORD, PATH, Page, Splash, Ui, UiCell, UpdateView, wide, window_proc,
 };
 use crate::{
     app::Snapshot,
@@ -23,11 +22,7 @@ use windows_sys::Win32::{
         Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
         LibraryLoader::GetModuleHandleW,
     },
-    UI::{
-        Controls::{COMBOBOXINFO, DRAWITEMSTRUCT, GetComboBoxInfo, ODS_COMBOBOXEDIT, ODT_COMBOBOX},
-        HiDpi::*,
-        WindowsAndMessaging::*,
-    },
+    UI::{HiDpi::*, WindowsAndMessaging::*},
 };
 
 /// Isolated, hidden-window render-save-exit mode. It never starts a controller, tray, network,
@@ -144,7 +139,6 @@ pub fn screenshot(args: &[std::ffi::OsString]) -> Result<()> {
             tray_added: false,
             tray_tip: String::new(),
             taskbar_message: 0,
-            animation: None,
             system_motion: false,
             paints: 0,
             capture_mode: true,
@@ -264,25 +258,6 @@ fn capture_client(ui: &UiCell, hwnd: HWND, path: &std::path::Path) -> Result<()>
                     bounds.right - bounds.left,
                     bounds.bottom - bounds.top,
                 );
-            } else if [DRIVE, IDLE, LANGUAGE, THEME].contains(&id) {
-                // Native combo WM_PRINT paints the frame/arrow but omits its closed selection.
-                // Submit the real control's selection to the production owner-draw handler.
-                let mut info = COMBOBOXINFO {
-                    cbSize: std::mem::size_of::<COMBOBOXINFO>() as u32,
-                    ..Default::default()
-                };
-                if GetComboBoxInfo(control, &mut info) != 0 {
-                    ui.state.borrow().draw_item(&DRAWITEMSTRUCT {
-                        CtlType: ODT_COMBOBOX,
-                        CtlID: u32::from(id),
-                        itemID: SendMessageW(control, CB_GETCURSEL, 0, 0) as u32,
-                        itemState: ODS_COMBOBOXEDIT,
-                        hwndItem: control,
-                        hDC: dc,
-                        rcItem: info.rcItem,
-                        ..Default::default()
-                    });
-                }
             }
             RestoreDC(dc, saved);
         }
@@ -307,15 +282,10 @@ fn print_edit(ui: &Ui, id: u16, dc: HDC, width: i32, height: i32) {
         bottom: height,
         ..Default::default()
     };
-    // Hidden EDIT controls omit their non-client edge when printed. Use the native edge and
-    // the real path fixture. Password fields in this isolated mode are deliberately empty.
+    // Print the real edit fixture into the native text area. The parent paints the field frame.
     unsafe {
         FillRect(dc, &bounds, ui.surface);
-        DrawEdge(dc, &mut bounds, EDGE_SUNKEN, BF_RECT);
         if id == PATH {
-            bounds.left += ui.scale(5);
-            bounds.top += ui.scale(3);
-            bounds.right -= ui.scale(5);
             SetBkMode(dc, TRANSPARENT as i32);
             SetTextColor(dc, ui.palette().text);
             SelectObject(dc, ui.font);

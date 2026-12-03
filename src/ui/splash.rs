@@ -1,11 +1,10 @@
 //! Production GDI composition for the vault intake, bolt and handoff.
 
-use super::{Ui, wide};
-use std::{mem::size_of, sync::OnceLock, time::Duration};
+use super::{SPLASH_DURATION, Splash, Ui, wide};
+use std::{mem::size_of, sync::OnceLock, time::Instant};
 use windows_sys::Win32::{
     Foundation::{POINT, RECT},
     Graphics::Gdi::*,
-    UI::WindowsAndMessaging::GetClientRect,
 };
 use zune_jpeg::{
     JpegDecoder,
@@ -76,107 +75,164 @@ const fn rgb(r: u32, g: u32, b: u32) -> u32 {
     r | (g << 8) | (b << 16)
 }
 
-pub(super) fn paint_buffered(ui: &mut Ui, dc: HDC) -> bool {
-    let mut bounds = RECT::default();
-    // SAFETY: all GDI objects belong to this paint call. The selected bitmap is
-    // restored before either GDI object is destroyed.
-    unsafe {
-        GetClientRect(ui.hwnd, &mut bounds);
-        if bounds.right <= 0 || bounds.bottom <= 0 {
-            return false;
-        }
-        let memory = CreateCompatibleDC(dc);
-        let bitmap = CreateCompatibleBitmap(dc, bounds.right, bounds.bottom);
-        let painted = if memory.is_null() || bitmap.is_null() {
-            ui.draw_background(dc);
-            true
-        } else {
-            let previous = SelectObject(memory, bitmap);
-            ui.draw_background(memory);
-            let copied = BitBlt(dc, 0, 0, bounds.right, bounds.bottom, memory, 0, 0, SRCCOPY) != 0;
-            SelectObject(memory, previous);
-            copied
-        };
-        if !memory.is_null() {
-            DeleteDC(memory);
-        }
-        if !bitmap.is_null() {
-            DeleteObject(bitmap);
-        }
-        painted
+pub(super) fn paint(ui: &Ui, dc: HDC, client: RECT, playback: Splash) -> bool {
+    let width = client.right;
+    let height = client.bottom;
+    if width <= 0 || height <= 0 {
+        return false;
     }
-}
 
-pub(super) fn draw(ui: &Ui, dc: HDC, client: RECT, time: Duration) {
-    let ms = time.as_secs_f32() * 1000.0;
-    let handoff = ease(ms, 1770.0, 2040.0);
-    let top = ui.scale(111);
-    let width = (client.right - ui.scale(56))
-        .min((client.bottom - top - ui.scale(116)) * 3 / 2)
-        .max(1);
-    let height = (width * 2 / 3).max(1);
-    let left = (client.right - width) / 2;
-    let frame = RECT {
-        left,
-        top,
-        right: left + width,
-        bottom: top + ((1.0 - handoff) * height as f32).round() as i32,
+    let ms = playback.time(Instant::now()).as_secs_f32() * 1000.0;
+    let fade = ease(ms, 1750.0, SPLASH_DURATION.as_millis() as f32);
+    let Some(scene) = Buffer::new(dc, width, height) else {
+        draw_scene(ui, dc, client, ms);
+        return true;
+    };
+    draw_scene(ui, scene.dc, client, ms);
+
+    // Stage both layers offscreen, so the real workspace replaces the scene in a single paint.
+    let workspace = if fade > 0.0 {
+        Buffer::new(dc, width, height).filter(|workspace| {
+            ui.draw_workspace_background(workspace.dc, client, playback.target_page(ui.page));
+            // SAFETY: both bitmaps are live and selected into distinct memory device contexts.
+            (unsafe {
+                GdiAlphaBlend(
+                    workspace.dc,
+                    0,
+                    0,
+                    width,
+                    height,
+                    scene.dc,
+                    0,
+                    0,
+                    width,
+                    height,
+                    BLENDFUNCTION {
+                        BlendOp: AC_SRC_OVER as u8,
+                        BlendFlags: 0,
+                        SourceConstantAlpha: ((1.0 - fade) * 255.0).round() as u8,
+                        AlphaFormat: 0,
+                    },
+                )
+            }) != 0
+        })
+    } else {
+        None
     };
 
-    // SAFETY: the HDC and fonts belong to this UI paint. The clip and selected GDI
-    // objects are scoped to this function. The embedded bitmaps are static.
-    unsafe {
-        let saved = SaveDC(dc);
-        if saved != 0 && frame.bottom > top {
-            IntersectClipRect(dc, frame.left, frame.top, frame.right, frame.bottom);
-            let rising_top = top - (height as f32 * handoff * 0.43) as i32;
-            let canvas = Canvas {
+    let frame = workspace.as_ref().unwrap_or(&scene);
+    // SAFETY: the back buffer remains selected and alive until this copy returns.
+    (unsafe { BitBlt(dc, 0, 0, width, height, frame.dc, 0, 0, SRCCOPY) }) != 0
+}
+
+struct Buffer {
+    dc: HDC,
+    bitmap: HBITMAP,
+    original: HGDIOBJ,
+}
+
+impl Buffer {
+    fn new(reference: HDC, width: i32, height: i32) -> Option<Self> {
+        // SAFETY: own each allocation and immediately release resources if either one fails.
+        unsafe {
+            let dc = CreateCompatibleDC(reference);
+            if dc.is_null() {
+                return None;
+            }
+            let bitmap = CreateCompatibleBitmap(reference, width, height);
+            if bitmap.is_null() {
+                DeleteDC(dc);
+                return None;
+            }
+            let original = SelectObject(dc, bitmap);
+            if original.is_null() {
+                DeleteObject(bitmap);
+                DeleteDC(dc);
+                return None;
+            }
+            Some(Self {
                 dc,
-                left,
-                top: rising_top,
-                scale: width as f32 / WIDTH,
-            };
-            canvas.panel(0.0, 0.0, WIDTH, HEIGHT, STEEL_DARK);
-            canvas.bitmap(0.0, 0.0, WIDTH, HEIGHT, chamber());
-            draw_intake(&canvas, ms);
-            draw_doors(&canvas, ms);
-        }
-        if saved != 0 {
-            RestoreDC(dc, saved);
-        }
-        if ms < 1900.0 {
-            label(
-                dc,
-                RECT {
-                    top: frame.bottom + ui.scale(22),
-                    bottom: frame.bottom + ui.scale(50),
-                    ..frame
-                },
-                ui.font,
-                ui.palette().text,
-                ui.t("starting"),
-            );
-            label(
-                dc,
-                RECT {
-                    top: client.bottom - ui.scale(38),
-                    bottom: client.bottom - ui.scale(10),
-                    ..frame
-                },
-                ui.small_font,
-                ui.palette().muted,
-                ui.t("splash_skip"),
-            );
+                bitmap,
+                original,
+            })
         }
     }
 }
 
-fn draw_intake(canvas: &Canvas, ms: f32) {
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        // SAFETY: release the bitmap after deselecting it from the owned memory DC.
+        unsafe {
+            SelectObject(self.dc, self.original);
+            DeleteObject(self.bitmap);
+            DeleteDC(self.dc);
+        }
+    }
+}
+
+fn draw_scene(ui: &Ui, dc: HDC, client: RECT, ms: f32) {
+    // Crop from the centre, so the facade reaches all four client edges without distortion.
+    let scale = (client.right as f32 / WIDTH).max(client.bottom as f32 / HEIGHT);
+    let canvas = Canvas {
+        dc,
+        left: ((client.right as f32 - WIDTH * scale) * 0.5).round() as i32,
+        top: ((client.bottom as f32 - HEIGHT * scale) * 0.5).round() as i32,
+        scale,
+    };
+    canvas.panel(0.0, 0.0, WIDTH, HEIGHT, STEEL_DARK);
+    canvas.bitmap(0.0, 0.0, WIDTH, HEIGHT, chamber());
+    draw_intake(
+        &canvas,
+        ms,
+        client.right as f32 / scale,
+        client.bottom as f32 / scale,
+    );
+    draw_doors(&canvas, ms);
+
+    if ms < 1750.0 {
+        // A one-pixel shadow keeps the hint readable on the steel at either aspect ratio.
+        let hint = RECT {
+            left: ui.scale(16),
+            top: client.bottom - ui.scale(28),
+            right: client.right - ui.scale(16),
+            bottom: client.bottom - ui.scale(8),
+        };
+        let shadow = RECT {
+            top: hint.top + 1,
+            right: hint.right + 1,
+            bottom: hint.bottom + 1,
+            ..hint
+        };
+        let text = ui.t("splash_skip");
+        // SAFETY: this paint owns the memory DC and the main window owns the font.
+        unsafe {
+            label(dc, shadow, ui.small_font, STEEL_DARK, text);
+            label(dc, hint, ui.small_font, rgb(221, 231, 240), text);
+        }
+    }
+}
+
+fn draw_intake(canvas: &Canvas, ms: f32, visible_width: f32, visible_height: f32) {
+    // Keep the starting sheets inside the crop, including on narrow or maximized windows.
+    let spread = (visible_width * 0.5 - 103.0).clamp(0.0, 307.0);
+    let floor = (HEIGHT + visible_height) * 0.5;
     // Each sheet starts fully visible, sweeps upward, then shrinks and darkens into the chamber.
     for (x, y, tilt, start, end) in [
-        (142.0, 428.0, -0.22, 35.0, 625.0),
-        (757.0, 438.0, 0.22, 175.0, 835.0),
-        (450.0, 501.0, -0.05, 380.0, 1050.0),
+        (
+            450.0 - spread,
+            428.0_f32.min(floor - 142.0),
+            -0.22,
+            35.0,
+            625.0,
+        ),
+        (
+            450.0 + spread,
+            438.0_f32.min(floor - 142.0),
+            0.22,
+            175.0,
+            835.0,
+        ),
+        (450.0, 501.0_f32.min(floor - 108.0), -0.05, 380.0, 1050.0),
     ] {
         let depth = ease(ms, start, end);
         if depth >= 1.0 {
@@ -446,7 +502,7 @@ unsafe fn label(dc: HDC, mut bounds: RECT, font: HFONT, color: u32, text: &str) 
             wide(text).as_ptr(),
             -1,
             &mut bounds,
-            DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX | DT_RIGHT,
         );
         SelectObject(dc, previous);
     }

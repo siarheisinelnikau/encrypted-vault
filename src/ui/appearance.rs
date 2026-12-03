@@ -1,14 +1,17 @@
 //! Resources, palette, and CPU drawing for the native window.
 
 use super::{
-    CHECK, CREATE, DOWNLOAD, LIST, OPEN_DRIVE, PRIMARY, Page, SUBMIT, Ui, UpdateView, splash, wide,
+    CHECK, CONFIRM, CREATE, DOWNLOAD, LIST, OPEN, OPEN_DRIVE, PASSWORD, PATH, PRIMARY, Page,
+    SUBMIT, Ui, UpdateView,
+    controls::{CONTROL_RADIUS, fill, mix, rounded},
+    splash, wide,
 };
 use crate::{error::Result, preferences::Theme};
 use std::ptr;
 use windows_sys::Win32::{
     Foundation::{HINSTANCE, RECT},
     Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*},
-    UI::{Controls::*, HiDpi::*, WindowsAndMessaging::*},
+    UI::{Controls::*, HiDpi::*, Input::KeyboardAndMouse::GetFocus, WindowsAndMessaging::*},
 };
 
 #[derive(Clone, Copy)]
@@ -170,24 +173,28 @@ impl Ui {
             let mut paint = PAINTSTRUCT::default();
             let dc = BeginPaint(self.hwnd, &mut paint);
             let area = paint.rcPaint;
-            let mut splash_presented = false;
-            if !dc.is_null() && area.left < area.right && area.top < area.bottom {
-                if self.showing_splash() {
-                    splash_presented = splash::paint_buffered(self, dc);
-                } else {
-                    self.draw_background(dc);
-                }
-            }
+            let splash_presented = !dc.is_null()
+                && area.left < area.right
+                && area.top < area.bottom
+                && self.draw_background(dc);
             EndPaint(self.hwnd, &paint);
             splash_presented
         }
     }
-    pub(super) fn draw_background(&mut self, dc: HDC) {
+    pub(super) fn draw_background(&mut self, dc: HDC) -> bool {
+        let mut rect = RECT::default();
+        unsafe { GetClientRect(self.hwnd, &mut rect) };
+        self.paints += 1;
+        if let Some(playback) = self.splash {
+            return splash::paint(self, dc, rect, playback);
+        }
+        self.draw_workspace_background(dc, rect, self.page);
+        false
+    }
+
+    pub(super) fn draw_workspace_background(&self, dc: HDC, rect: RECT, page: Page) {
         unsafe {
-            let mut rect = RECT::default();
-            GetClientRect(self.hwnd, &mut rect);
             FillRect(dc, &rect, self.background);
-            self.paints += 1;
             SetBkMode(dc, TRANSPARENT as i32);
             SetTextColor(dc, self.palette().text);
             SelectObject(dc, self.title_font);
@@ -238,25 +245,24 @@ impl Ui {
             LineTo(dc, rect.right - self.scale(28), self.scale(94));
             SelectObject(dc, old);
             DeleteObject(pen);
-            if let Some(playback) = self.splash {
-                splash::draw(self, dc, rect, playback.time(std::time::Instant::now()));
-                return;
+            for id in [PATH, PASSWORD, CONFIRM] {
+                if let Some(field) = self.controls.get(&id) {
+                    let p = self.palette();
+                    rounded(
+                        dc,
+                        self.control_rect(field.placement),
+                        self.scale(CONTROL_RADIUS),
+                        p.surface,
+                        if GetFocus() == field.hwnd {
+                            p.accent
+                        } else {
+                            p.line
+                        },
+                        p.background,
+                    );
+                }
             }
-            if let Some(start) = self.animation {
-                let fraction = (start.elapsed().as_secs_f32() / 0.18).min(1.0);
-                let width = ((rect.right - self.scale(56)) as f32
-                    * (1.0 - (1.0 - fraction).powi(3))) as i32;
-                let brush = CreateSolidBrush(self.palette().accent);
-                let bar = RECT {
-                    left: self.scale(28),
-                    top: self.scale(93),
-                    right: self.scale(28) + width,
-                    bottom: self.scale(96),
-                };
-                FillRect(dc, &bar, brush);
-                DeleteObject(brush);
-            }
-            if self.page == Page::Home && self.snapshot.preferences.vaults.is_empty() {
+            if page == Page::Home && self.snapshot.preferences.vaults.is_empty() {
                 self.draw_empty_panel(dc, rect.right);
             }
         }
@@ -264,25 +270,21 @@ impl Ui {
 
     fn draw_empty_panel(&self, dc: HDC, width: i32) {
         let palette = self.palette();
-        // SAFETY: the window owns the DC. Restore the selected objects before deletion.
+        rounded(
+            dc,
+            RECT {
+                left: self.scale(28),
+                top: self.scale(168),
+                right: width - self.scale(28),
+                bottom: self.scale(423),
+            },
+            self.scale(12),
+            palette.surface,
+            palette.line,
+            palette.background,
+        );
+        // SAFETY: the window owns the DC and icon for the duration of this paint.
         unsafe {
-            let brush = CreateSolidBrush(palette.surface);
-            let pen = CreatePen(PS_SOLID, 1, palette.line);
-            let old_brush = SelectObject(dc, brush);
-            let old_pen = SelectObject(dc, pen);
-            RoundRect(
-                dc,
-                self.scale(28),
-                self.scale(168),
-                width - self.scale(28),
-                self.scale(423),
-                self.scale(18),
-                self.scale(18),
-            );
-            SelectObject(dc, old_brush);
-            SelectObject(dc, old_pen);
-            DeleteObject(brush);
-            DeleteObject(pen);
             DrawIconEx(
                 dc,
                 self.scale(52),
@@ -321,9 +323,21 @@ impl Ui {
                     return;
                 };
                 let selected = item.itemState & ODS_SELECTED != 0;
-                let brush = CreateSolidBrush(if selected { p.selected } else { p.surface });
-                FillRect(dc, &r, brush);
-                DeleteObject(brush);
+                fill(dc, r, p.background);
+                let mut row = r;
+                InflateRect(&mut row, -self.scale(1), -self.scale(3));
+                rounded(
+                    dc,
+                    row,
+                    self.scale(CONTROL_RADIUS),
+                    if selected { p.selected } else { p.surface },
+                    if item.itemState & ODS_FOCUS != 0 {
+                        p.accent
+                    } else {
+                        p.line
+                    },
+                    p.background,
+                );
                 SetBkMode(dc, TRANSPARENT as i32);
                 DrawIconEx(
                     dc,
@@ -388,30 +402,39 @@ impl Ui {
             } else {
                 let primary = self.is_primary(item.CtlID as u16);
                 let disabled = item.itemState & ODS_DISABLED != 0;
-                let color = if disabled {
-                    p.line
+                let pressed = item.itemState & ODS_SELECTED != 0;
+                let focused = item.itemState & ODS_FOCUS != 0;
+                let empty_card = self.page == Page::Home
+                    && self.snapshot.preferences.vaults.is_empty()
+                    && matches!(item.CtlID as u16, CREATE | OPEN);
+                let behind = if empty_card { p.surface } else { p.background };
+                let focus_tone = if primary { p.accent_text } else { p.accent };
+                let body = if disabled {
+                    mix(behind, p.line, 0.3)
                 } else if primary {
                     p.accent
+                } else if empty_card {
+                    p.background
                 } else {
                     p.surface
                 };
-                let brush = CreateSolidBrush(color);
-                let pen = CreatePen(PS_SOLID, 1, if primary { color } else { p.line });
-                let old_brush = SelectObject(dc, brush);
-                let old_pen = SelectObject(dc, pen);
-                RoundRect(
-                    dc,
-                    r.left,
-                    r.top,
-                    r.right,
-                    r.bottom,
-                    self.scale(12),
-                    self.scale(12),
-                );
-                SelectObject(dc, old_brush);
-                SelectObject(dc, old_pen);
-                DeleteObject(brush);
-                DeleteObject(pen);
+                let body = if pressed {
+                    mix(body, focus_tone, 0.15)
+                } else {
+                    body
+                };
+                let edge = if focused {
+                    if primary {
+                        mix(body, focus_tone, 0.58)
+                    } else {
+                        p.accent
+                    }
+                } else if primary && !disabled {
+                    body
+                } else {
+                    p.line
+                };
+                rounded(dc, r, self.scale(CONTROL_RADIUS), body, edge, behind);
                 let mut label = [0u16; 512];
                 GetWindowTextW(item.hwndItem, label.as_mut_ptr(), label.len() as i32);
                 SetBkMode(dc, TRANSPARENT as i32);
@@ -428,9 +451,6 @@ impl Ui {
                 );
                 r.left += self.scale(10);
                 r.right -= self.scale(10);
-                if item.itemState & ODS_SELECTED != 0 {
-                    r.top += self.scale(1);
-                }
                 DrawTextW(
                     dc,
                     label.as_ptr(),
@@ -438,10 +458,6 @@ impl Ui {
                     &mut r,
                     DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                 );
-            }
-            if item.itemState & ODS_FOCUS != 0 {
-                InflateRect(&mut r, -self.scale(4), -self.scale(4));
-                DrawFocusRect(dc, &r);
             }
         }
     }

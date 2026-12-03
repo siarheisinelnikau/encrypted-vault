@@ -1,5 +1,6 @@
 //! Native Win32 controls and CPU GDI drawing. GetMessage sleeps between real events.
 mod appearance;
+mod controls;
 mod instance;
 mod placement;
 mod presentation;
@@ -25,7 +26,7 @@ use std::{
     ffi::c_void,
     path::PathBuf,
     ptr,
-    time::{Duration, Instant},
+    time::Instant,
 };
 use windows_sys::Win32::{
     Foundation::*,
@@ -51,7 +52,6 @@ const EXIT: u32 = WM_APP + 4;
 const TRAY_ICON_ID: u32 = 1;
 const TRAY_KEY_SELECT: u32 = NIN_SELECT | 1;
 const SS_LEFT: u32 = 0;
-const ANIMATION: usize = 1;
 const SPLASH_TIMER: usize = 2;
 const WINDOW_PLACEMENT_TIMER: usize = 3;
 const PRIMARY: u16 = 100;
@@ -131,7 +131,6 @@ struct Ui {
     tray_added: bool,
     tray_tip: String,
     taskbar_message: u32,
-    animation: Option<Instant>,
     system_motion: bool,
     paints: u64,
     capture_mode: bool,
@@ -142,6 +141,20 @@ fn wide(value: &str) -> Vec<u16> {
 }
 fn class_name() -> Vec<u16> {
     wide("EncryptedVault.Main.0.1")
+}
+
+fn windows_animations_enabled() -> bool {
+    let mut enabled = 1i32;
+    // SAFETY: SPI_GETCLIENTAREAANIMATION writes a BOOL into the supplied storage.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut enabled as *mut i32).cast(),
+            0,
+        )
+    };
+    enabled != 0
 }
 
 impl Ui {
@@ -193,20 +206,17 @@ impl Ui {
     ) -> HWND {
         let class = wide(class);
         let label = wide(label);
+        let bounds = self.child_rect(id, placement);
         let control = unsafe {
             CreateWindowExW(
-                if class[0] == b'E' as u16 {
-                    WS_EX_CLIENTEDGE
-                } else {
-                    0
-                },
+                0,
                 class.as_ptr(),
                 label.as_ptr(),
-                WS_CHILD | WS_VISIBLE | style,
-                0,
-                0,
-                1,
-                1,
+                WS_CHILD | style,
+                bounds.left,
+                bounds.top,
+                bounds.right - bounds.left,
+                bounds.bottom - bounds.top,
                 self.hwnd,
                 id as usize as _,
                 GetModuleHandleW(ptr::null()),
@@ -309,6 +319,7 @@ impl Ui {
             },
             self.font,
         );
+        controls::style(handle, controls::Face::Checkbox);
         unsafe {
             SendMessageW(handle, BM_SETCHECK, checked as usize, 0);
             if self.busy {
@@ -329,6 +340,7 @@ impl Ui {
             Placement { x, y, w, h: 240 },
             self.font,
         );
+        controls::style(handle, controls::Face::Combo);
         unsafe {
             for value in values {
                 let value = wide(value);
@@ -364,7 +376,6 @@ impl Ui {
             return;
         }
         self.build_controls();
-        self.animate();
     }
     fn clear_controls(&mut self) {
         self.clear_secrets();
@@ -378,7 +389,8 @@ impl Ui {
         if self.showing_splash() {
             return;
         }
-        self.clear_controls();
+        self.clear_secrets();
+        let previous = std::mem::take(&mut self.controls);
         self.next_label = 1000;
         self.button(
             if self.page == Page::Home {
@@ -410,7 +422,7 @@ impl Ui {
                 SS_LEFT,
                 Placement {
                     x: 28,
-                    y: if self.page == Page::Home { -210 } else { -130 },
+                    y: if self.page == Page::Home { 450 } else { -130 },
                     w: -56,
                     h: 48,
                 },
@@ -418,53 +430,108 @@ impl Ui {
             );
         }
         self.label(self.t("footer_tray"), 28, -30, -56, 20, true);
-        self.layout();
+        self.layout(Some(&previous));
+        for control in previous.into_values() {
+            unsafe { DestroyWindow(control.hwnd) };
+        }
         self.dirty = false;
-        unsafe {
-            InvalidateRect(self.hwnd, ptr::null(), 0);
+        unsafe { InvalidateRect(self.hwnd, ptr::null(), 0) };
+    }
+
+    fn control_rect(&self, r: Placement) -> RECT {
+        let (cw, ch) = self.logical_size();
+        let x = if r.x < 0 { cw + r.x } else { r.x };
+        let y = if r.y < 0 { ch + r.y } else { r.y };
+        let width = if r.w < 0 { cw + r.w } else { r.w };
+        let height = if r.h < 0 { ch + r.h } else { r.h };
+        let left = self.scale(x);
+        let top = self.scale(y);
+        RECT {
+            left,
+            top,
+            right: left + self.scale(width.max(1)),
+            bottom: top + self.scale(height.max(1)),
         }
     }
-    fn layout(&self) {
-        let (cw, ch) = self.logical_size();
-        unsafe {
-            for control in self.controls.values() {
-                let r = control.placement;
-                let x = if r.x < 0 { cw + r.x } else { r.x };
-                let y = if r.y < 0 { ch + r.y } else { r.y };
-                let w = if r.w < 0 { cw + r.w } else { r.w };
-                let h = if r.h < 0 { ch + r.h } else { r.h };
-                MoveWindow(
+
+    fn child_rect(&self, id: u16, r: Placement) -> RECT {
+        let (_, client_height) = self.logical_size();
+        let placement = self.vault_list_placement(id, r, client_height);
+        let mut bounds = self.control_rect(placement);
+        if matches!(id, PATH | PASSWORD | CONFIRM) {
+            let x = self.scale(10).min((bounds.right - bounds.left - 1) / 2);
+            let y = self.scale(8).min((bounds.bottom - bounds.top - 1) / 2);
+            unsafe { InflateRect(&mut bounds, -x, -y) };
+        }
+        bounds
+    }
+
+    fn layout(&self, previous: Option<&BTreeMap<u16, Control>>) {
+        let mounted = self.mounted_letter().is_some();
+        let mut positions =
+            Vec::with_capacity(self.controls.len() + previous.map_or(0, BTreeMap::len));
+        if let Some(previous) = previous {
+            positions.extend(previous.values().map(|control| {
+                (
                     control.hwnd,
-                    self.scale(x),
-                    self.scale(y),
-                    self.scale(w.max(1)),
-                    self.scale(h.max(1)),
-                    1,
+                    RECT::default(),
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_HIDEWINDOW,
+                )
+            }));
+        }
+        for (&id, control) in &self.controls {
+            let visibility = if previous.is_none() {
+                0
+            } else if (id == OPEN_DRIVE && !mounted) || (id == FORGET && mounted) {
+                SWP_HIDEWINDOW
+            } else {
+                SWP_SHOWWINDOW
+            };
+            positions.push((
+                control.hwnd,
+                self.child_rect(id, control.placement),
+                SWP_NOZORDER | SWP_NOACTIVATE | visibility,
+            ));
+        }
+        // SAFETY: all handles are live children of this window. Apply their changes together.
+        unsafe {
+            let mut batch = BeginDeferWindowPos(positions.len() as i32);
+            for &(hwnd, r, flags) in &positions {
+                if batch.is_null() {
+                    break;
+                }
+                batch = DeferWindowPos(
+                    batch,
+                    hwnd,
+                    ptr::null_mut(),
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    flags,
+                );
+            }
+            if !batch.is_null() && EndDeferWindowPos(batch) != 0 {
+                return;
+            }
+            for (hwnd, r, flags) in positions {
+                SetWindowPos(
+                    hwnd,
+                    ptr::null_mut(),
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    flags,
                 );
             }
         }
     }
-    fn animate(&mut self) {
-        unsafe {
-            KillTimer(self.hwnd, ANIMATION);
-        }
-        self.animation = None;
-        if !self.showing_splash()
-            && self.visible()
-            && !self.snapshot.preferences.reduced_motion
-            && self.system_motion
-        {
-            self.animation = Some(Instant::now());
-            unsafe {
-                SetTimer(self.hwnd, ANIMATION, 16, None);
-            }
-        }
-    }
+
     fn set_message(&mut self, key: &'static str, error: bool) {
         self.message = key;
         self.message_error = error;
         self.refresh_message();
-        self.animate();
     }
     fn message_text(&self) -> String {
         if !self.message_error
@@ -656,14 +723,7 @@ impl Ui {
         if let Some(letter) = self.drive() {
             p.preferred_letter = letter;
         }
-        let theme_changed = p.theme != self.snapshot.preferences.theme;
-        self.snapshot.preferences = p.clone();
-        if theme_changed {
-            self.setup_resources();
-        }
-        self.update_tray();
         self.dispatch(Command::Save(p), false);
-        self.rebuild();
     }
     fn navigate(&mut self, page: Page) {
         self.clear_secrets();
@@ -1020,7 +1080,6 @@ impl Ui {
                 if self.dirty {
                     self.build_controls();
                 }
-                self.animate();
             }
             TrayOpen::Home => self.navigate(Page::Home),
             TrayOpen::Settings => self.navigate(Page::Settings),
@@ -1076,8 +1135,8 @@ impl Ui {
             // Submit the first real GDI frame before starting the visible clock.
             unsafe { GdiFlush() };
             *first_frame = Some(Instant::now());
-            // The UI thread paints at most 30 FPS for this finite sequence.
-            if unsafe { SetTimer(self.hwnd, SPLASH_TIMER, 33, None) } == 0 {
+            // One finite timer drives the scene. The steady workspace has no animation timer.
+            if unsafe { SetTimer(self.hwnd, SPLASH_TIMER, 24, None) } == 0 {
                 self.finish_splash();
             }
         }
@@ -1252,10 +1311,18 @@ unsafe fn dispatch_window(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPAR
         }
         WM_COMMAND => {
             let id = (wparam & 0xffff) as u16;
+            let notification = ((wparam >> 16) & 0xffff) as u16;
+            if matches!(id, PATH | PASSWORD | CONFIRM)
+                && [EN_SETFOCUS as u16, EN_KILLFOCUS as u16].contains(&notification)
+                && let Some(field) = ui.controls.get(&id)
+            {
+                let rect = ui.control_rect(field.placement);
+                unsafe { InvalidateRect(hwnd, &rect, 0) };
+            }
             match (id, lparam) {
                 (TRAY_OPEN, 0) => ui.open_from_tray(TrayOpen::Home),
                 (TRAY_SETTINGS, 0) => ui.open_from_tray(TrayOpen::Settings),
-                _ => ui.command(id, ((wparam >> 16) & 0xffff) as u16),
+                _ => ui.command(id, notification),
             }
             0
         }
@@ -1305,11 +1372,7 @@ unsafe fn dispatch_window(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPAR
             ui.save_window();
             ui.stop_splash();
             if ui.tray_added {
-                unsafe {
-                    KillTimer(hwnd, ANIMATION);
-                    ShowWindow(hwnd, SW_HIDE);
-                }
-                ui.animation = None;
+                unsafe { ShowWindow(hwnd, SW_HIDE) };
                 ui.clear_secrets();
                 ui.dirty = true;
             } else {
@@ -1320,27 +1383,26 @@ unsafe fn dispatch_window(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPAR
         WM_SIZE => {
             if wparam == SIZE_MINIMIZED as usize {
                 ui.stop_splash();
-                unsafe {
-                    KillTimer(hwnd, ANIMATION);
-                }
-                ui.animation = None;
             } else if ui.visible() {
                 if ui.dirty {
                     ui.setup_resources();
                     ui.build_controls();
                 } else {
-                    ui.layout();
+                    ui.layout(None);
                 }
+            }
+            0
+        }
+        WM_SETTINGCHANGE => {
+            ui.system_motion = windows_animations_enabled();
+            if !ui.motion_enabled() {
+                ui.finish_splash();
             }
             0
         }
         WM_SHOWWINDOW => {
             if wparam == 0 {
                 ui.stop_splash();
-                unsafe {
-                    KillTimer(hwnd, ANIMATION);
-                }
-                ui.animation = None;
             }
             0
         }
@@ -1399,31 +1461,6 @@ unsafe fn dispatch_window(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPAR
             ui.save_window();
             0
         }
-        WM_TIMER if wparam == ANIMATION => {
-            if !ui.visible()
-                || ui
-                    .animation
-                    .is_none_or(|s| s.elapsed() >= Duration::from_millis(180))
-            {
-                unsafe {
-                    KillTimer(hwnd, ANIMATION);
-                }
-                ui.animation = None;
-            }
-            if ui.visible() {
-                let (cw, _) = ui.logical_size();
-                let rect = RECT {
-                    left: ui.scale(28),
-                    top: ui.scale(92),
-                    right: ui.scale(cw - 28),
-                    bottom: ui.scale(98),
-                };
-                unsafe {
-                    InvalidateRect(hwnd, &rect, 0);
-                }
-            }
-            0
-        }
         WM_TIMER if wparam == SPLASH_TIMER => {
             if !ui.visible() {
                 ui.stop_splash();
@@ -1477,17 +1514,22 @@ unsafe fn dispatch_window(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPAR
         WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
             let dc = wparam as HDC;
             let p = ui.palette();
+            let vault_list = message == WM_CTLCOLORLISTBOX
+                && unsafe { GetDlgCtrlID(lparam as HWND) } == i32::from(LIST);
             unsafe {
                 SetTextColor(dc, p.text);
-                SetBkColor(dc, p.surface);
+                SetBkColor(dc, if vault_list { p.background } else { p.surface });
             }
-            ui.surface as isize
+            (if vault_list {
+                ui.background
+            } else {
+                ui.surface
+            }) as isize
         }
         WM_DESTROY => {
             ui.stop_splash();
             ui.clear_secrets();
             unsafe {
-                KillTimer(hwnd, ANIMATION);
                 KillTimer(hwnd, WINDOW_PLACEMENT_TIMER);
                 if ui.tray_added {
                     let mut data: NOTIFYICONDATAW = std::mem::zeroed();
@@ -1556,18 +1598,10 @@ fn run_with_visibility(start_in_tray: bool) -> Result<()> {
     if unsafe { RegisterClassW(&window_class) } == 0 {
         return Err(std::io::Error::last_os_error().into());
     }
-    let mut system_motion = 1i32;
-    unsafe {
-        SystemParametersInfoW(
-            SPI_GETCLIENTAREAANIMATION,
-            0,
-            &mut system_motion as *mut _ as _,
-            0,
-        );
-    }
+    let system_motion = windows_animations_enabled();
     let splash = (!start_in_tray
         && preferences.show_splash_on_launch
-        && system_motion != 0
+        && system_motion
         && !preferences.reduced_motion)
         .then(|| Splash::live(TrayOpen::Current));
     let ui = Box::new(UiCell {
@@ -1601,8 +1635,7 @@ fn run_with_visibility(start_in_tray: bool) -> Result<()> {
             tray_added: false,
             tray_tip: String::new(),
             taskbar_message: unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) },
-            animation: None,
-            system_motion: system_motion != 0,
+            system_motion,
             paints: 0,
             capture_mode: false,
             last_placement: window_placement,

@@ -37,6 +37,20 @@ impl Splash {
         }
     }
 
+    pub(super) fn target_page(self, current: Page) -> Page {
+        match self {
+            Self::Live {
+                destination: TrayOpen::Home,
+                ..
+            } => Page::Home,
+            Self::Live {
+                destination: TrayOpen::Settings,
+                ..
+            } => Page::Settings,
+            _ => current,
+        }
+    }
+
     pub(super) fn time(self, now: Instant) -> Duration {
         match self {
             Self::Live { first_frame, .. } => {

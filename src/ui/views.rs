@@ -14,7 +14,34 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::EnableWindow, WindowsAndMessaging::*},
 };
 
+const VAULT_LIST_TOP: i32 = 198;
+const VAULT_ROW_HEIGHT: i32 = 72;
+
 impl Ui {
+    pub(super) fn vault_list_placement(
+        &self,
+        id: u16,
+        mut position: Placement,
+        client_height: i32,
+    ) -> Placement {
+        let count = self.snapshot.preferences.vaults.len();
+        if self.page != super::Page::Home || count == 0 {
+            return position;
+        }
+        // Keep the actions next to the list. Use whole rows and leave space for the footer.
+        let rows = ((client_height - VAULT_LIST_TOP - 184) / VAULT_ROW_HEIGHT).max(1);
+        let list_height = rows.min(count as i32) * VAULT_ROW_HEIGHT;
+        let actions_top = VAULT_LIST_TOP + list_height + 16;
+        match id {
+            LIST => position.h = list_height,
+            PRIMARY | OPEN_DRIVE | FORGET => position.y = actions_top,
+            CREATE | OPEN => position.y = actions_top + 54,
+            MESSAGE => position.y = actions_top + 108,
+            _ => (),
+        }
+        position
+    }
+
     pub(super) fn home(&mut self) {
         self.title("home_title");
         if self.snapshot.preferences.vaults.is_empty() {
@@ -62,9 +89,9 @@ impl Ui {
                 | LBS_NOINTEGRALHEIGHT as u32,
             Placement {
                 x: 28,
-                y: 198,
+                y: VAULT_LIST_TOP,
                 w: -56,
-                h: -460,
+                h: VAULT_ROW_HEIGHT,
             },
             self.font,
         );
@@ -82,13 +109,22 @@ impl Ui {
                 .selected
                 .min(self.snapshot.preferences.vaults.len() - 1);
             SendMessageW(list, LB_SETCURSEL, self.selected, 0);
-            SendMessageW(list, LB_SETITEMHEIGHT, 0, self.scale(72) as isize);
+            SendMessageW(
+                list,
+                LB_SETITEMHEIGHT,
+                0,
+                self.scale(VAULT_ROW_HEIGHT) as isize,
+            );
         }
 
-        self.button(PRIMARY, "unlock", 28, -154, -262, 44);
+        let primary = if self.mounted_letter().is_some() {
+            "lock"
+        } else {
+            "unlock"
+        };
+        self.button(PRIMARY, primary, 28, -154, -262, 44);
         self.button(OPEN_DRIVE, "open_drive", -218, -154, 190, 44);
         self.button(FORGET, "forget", -218, -154, 190, 44);
-        self.sync_home_actions();
         self.button(CREATE, "create", 28, -96, 288, 38);
         self.button(OPEN, "open_existing", -324, -96, 296, 38);
     }
