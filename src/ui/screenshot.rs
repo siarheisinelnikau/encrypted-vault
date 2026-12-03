@@ -148,6 +148,7 @@ pub fn screenshot(args: &[std::ffi::OsString]) -> Result<()> {
             system_motion: false,
             paints: 0,
             capture_mode: true,
+            last_placement: None,
         }),
         pending_wake: Cell::new(false),
         pending_restore: Cell::new(false),

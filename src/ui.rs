@@ -1,6 +1,7 @@
 //! Native Win32 controls and CPU GDI drawing. GetMessage sleeps between real events.
 mod appearance;
 mod instance;
+mod placement;
 mod presentation;
 mod screenshot;
 mod splash;
@@ -15,7 +16,7 @@ use crate::{
     dokan,
     error::Result,
     i18n::text,
-    preferences::{self, Language, Preferences, Theme},
+    preferences::{self, Language, Preferences, Theme, WindowPlacement},
     updates,
 };
 use std::{
@@ -52,6 +53,7 @@ const TRAY_KEY_SELECT: u32 = NIN_SELECT | 1;
 const SS_LEFT: u32 = 0;
 const ANIMATION: usize = 1;
 const SPLASH_TIMER: usize = 2;
+const WINDOW_PLACEMENT_TIMER: usize = 3;
 const PRIMARY: u16 = 100;
 const OPEN_DRIVE: u16 = 101;
 const CREATE: u16 = 102;
@@ -133,6 +135,7 @@ struct Ui {
     system_motion: bool,
     paints: u64,
     capture_mode: bool,
+    last_placement: Option<WindowPlacement>,
 }
 fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(Some(0)).collect()
@@ -800,6 +803,7 @@ impl Ui {
             },
             QUIT => {
                 if !self.busy {
+                    self.save_window();
                     self.dispatch(Command::Quit, false);
                 }
             }
@@ -987,6 +991,7 @@ impl Ui {
         }
     }
     fn show_window(&self) {
+        let reopening = !self.visible();
         unsafe {
             ShowWindow(
                 self.hwnd,
@@ -997,6 +1002,9 @@ impl Ui {
                 },
             );
             SetForegroundWindow(self.hwnd);
+        }
+        if reopening {
+            placement::constrain(self.hwnd);
         }
     }
     fn restore(&mut self, open: TrayOpen) {
@@ -1039,6 +1047,23 @@ impl Ui {
             self.show_window();
         } else {
             self.restore(open);
+        }
+    }
+    fn can_save_window(&self) -> bool {
+        !self.capture_mode && self.visible() && !self.showing_splash()
+    }
+    fn save_window(&mut self) {
+        unsafe { KillTimer(self.hwnd, WINDOW_PLACEMENT_TIMER) };
+        if self.can_save_window()
+            && let Some(bounds) = placement::remember(self.hwnd)
+            && self.last_placement != Some(bounds)
+            && let Some(backend) = &self.backend
+            && backend
+                .commands
+                .try_send(Command::SaveWindow(bounds))
+                .is_ok()
+        {
+            self.last_placement = Some(bounds);
         }
     }
     fn motion_enabled(&self) -> bool {
@@ -1174,6 +1199,33 @@ unsafe fn dispatch_window(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPAR
     if message == RESTORE && cell.closing.get() {
         return instance::RETRY_ACTIVATION;
     }
+    // The native caption and system commands can enter a nested move, resize or menu loop.
+    // DefWindowProc also emits WM_SIZE and WM_MOVE synchronously from WM_WINDOWPOSCHANGED.
+    match message {
+        WM_SYSCOMMAND => {
+            if matches!(wparam as u32 & 0xfff0, SC_MINIMIZE | SC_MAXIMIZE)
+                && let Ok(mut ui) = cell.state.try_borrow_mut()
+            {
+                ui.save_window();
+            }
+            return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+        }
+        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => {
+            return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+        }
+        WM_WINDOWPOSCHANGED => {
+            let result = unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+            let flags = unsafe { (*(lparam as *const WINDOWPOS)).flags };
+            if flags & (SWP_NOMOVE | SWP_NOSIZE) != (SWP_NOMOVE | SWP_NOSIZE)
+                && cell.state.try_borrow().is_ok_and(|ui| ui.can_save_window())
+            {
+                // Commit once the geometry settles, including moves made by Windows Snap.
+                unsafe { SetTimer(hwnd, WINDOW_PLACEMENT_TIMER, 275, None) };
+            }
+            return result;
+        }
+        _ => (),
+    }
     let Ok(mut guard) = cell.state.try_borrow_mut() else {
         if message == WAKE {
             cell.pending_wake.set(true);
@@ -1250,6 +1302,7 @@ unsafe fn dispatch_window(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPAR
             0
         }
         WM_CLOSE => {
+            ui.save_window();
             ui.stop_splash();
             if ui.tray_added {
                 unsafe {
@@ -1314,10 +1367,36 @@ unsafe fn dispatch_window(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPAR
         }
         WM_GETMINMAXINFO => {
             let info = unsafe { &mut *(lparam as *mut MINMAXINFO) };
-            info.ptMinTrackSize = POINT {
-                x: ui.scale(680),
-                y: ui.scale(760),
+            let (x, y) = placement::minimum(hwnd);
+            info.ptMinTrackSize = POINT { x, y };
+            0
+        }
+        WM_NCHITTEST if !ui.showing_splash() => {
+            let hit = unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+            if hit != HTCLIENT as isize {
+                return hit;
+            }
+            let mut cursor = POINT {
+                x: i32::from(lparam as i16),
+                y: i32::from((lparam >> 16) as i16),
             };
+            let mut client = RECT::default();
+            unsafe {
+                ScreenToClient(hwnd, &mut cursor);
+                GetClientRect(hwnd, &mut client);
+            }
+            // Settings and Back are live controls at the right of the header.
+            if (0..client.right - ui.scale(190)).contains(&cursor.x)
+                && (0..ui.scale(92)).contains(&cursor.y)
+            {
+                return HTCAPTION as isize;
+            }
+            hit
+        }
+        WM_EXITSIZEMOVE | WM_TIMER
+            if message == WM_EXITSIZEMOVE || wparam == WINDOW_PLACEMENT_TIMER =>
+        {
+            ui.save_window();
             0
         }
         WM_TIMER if wparam == ANIMATION => {
@@ -1409,6 +1488,7 @@ unsafe fn dispatch_window(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPAR
             ui.clear_secrets();
             unsafe {
                 KillTimer(hwnd, ANIMATION);
+                KillTimer(hwnd, WINDOW_PLACEMENT_TIMER);
                 if ui.tray_added {
                     let mut data: NOTIFYICONDATAW = std::mem::zeroed();
                     data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
@@ -1445,6 +1525,9 @@ fn run_with_visibility(start_in_tray: bool) -> Result<()> {
         CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32);
     }
     let settings = preferences::config_path()?;
+    let window_placement = WindowPlacement::load(&settings);
+    let restored =
+        window_placement.and_then(|saved| placement::workspace(saved).map(|work| (saved, work)));
     let (preferences, initial_message, initial_error) = match Preferences::load(&settings) {
         Ok(p) => (p, "security_note", false),
         Err(_) => (
@@ -1522,6 +1605,7 @@ fn run_with_visibility(start_in_tray: bool) -> Result<()> {
             system_motion: system_motion != 0,
             paints: 0,
             capture_mode: false,
+            last_placement: window_placement,
         }),
         pending_wake: Cell::new(false),
         pending_restore: Cell::new(false),
@@ -1537,16 +1621,32 @@ fn run_with_visibility(start_in_tray: bool) -> Result<()> {
     unsafe {
         AdjustWindowRectExForDpi(&mut rect, WS_OVERLAPPEDWINDOW, 0, 0, dpi);
     }
+    let (x, y, width, height) = restored.map_or(
+        (
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+        ),
+        |(_, work)| {
+            (
+                work.left,
+                work.top,
+                (rect.right - rect.left).min(work.right - work.left),
+                (rect.bottom - rect.top).min(work.bottom - work.top),
+            )
+        },
+    );
     let hwnd = unsafe {
         CreateWindowExW(
             WS_EX_CONTROLPARENT,
             class.as_ptr(),
             wide("Encrypted Vault").as_ptr(),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            rect.right - rect.left,
-            rect.bottom - rect.top,
+            x,
+            y,
+            width,
+            height,
             ptr::null_mut(),
             ptr::null_mut(),
             instance,
@@ -1556,9 +1656,11 @@ fn run_with_visibility(start_in_tray: bool) -> Result<()> {
     if hwnd.is_null() {
         return Err(std::io::Error::last_os_error().into());
     }
+    placement::restore(hwnd, restored);
     let wake_hwnd = hwnd as usize;
     {
         let mut state = ui.state.borrow_mut();
+        state.last_placement = window_placement.or_else(|| placement::remember(hwnd));
         state.backend = Some(Backend::start(
             state.snapshot.preferences.clone(),
             settings,

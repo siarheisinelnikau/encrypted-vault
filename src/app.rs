@@ -3,7 +3,7 @@ use crate::{
     dokan::Mount,
     error::{Result, VaultError},
     i18n::error_key,
-    preferences::Preferences,
+    preferences::{Preferences, WindowPlacement},
     store::{Store, check_backing_path},
     updates,
 };
@@ -56,6 +56,7 @@ pub enum Command {
     Lock(PathBuf),
     LockAll,
     Save(Preferences),
+    SaveWindow(WindowPlacement),
     Forget(PathBuf),
     Quit,
 }
@@ -189,6 +190,10 @@ impl Controller {
                 self.save()?;
                 Ok("saved")
             }
+            Command::SaveWindow(placement) => {
+                placement.save(&self.settings)?;
+                Ok("saved")
+            }
             Command::Forget(path) => {
                 if self.mounts.contains_key(&path) {
                     return Err(VaultError::OpenHandles);
@@ -243,7 +248,11 @@ impl Backend {
                     };
                     if let Some(command) = command {
                         let quit = matches!(command, Command::Quit);
+                        let placement_only = matches!(command, Command::SaveWindow(_));
                         let result = controller.execute(command);
+                        if placement_only {
+                            continue;
+                        }
                         let success = result.is_ok();
                         let (message, error) =
                             result.map_or_else(|e| (error_key(&e), true), |m| (m, false));

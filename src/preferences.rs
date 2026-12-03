@@ -46,8 +46,8 @@ impl Language {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
-    #[default]
     Light,
+    #[default]
     Dark,
 }
 
@@ -75,7 +75,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             language: Language::En,
-            theme: Theme::Light,
+            theme: Theme::default(),
             reduced_motion: false,
             show_splash_on_launch: true,
             show_splash_from_tray: false,
@@ -114,18 +114,7 @@ impl Preferences {
         Ok(value)
     }
     pub fn save(&self, path: &Path) -> Result<()> {
-        let parent = path.parent().ok_or(VaultError::InvalidPath)?;
-        fs::create_dir_all(parent)?;
-        check_backing_path(parent)?;
-        if path.exists() {
-            check_backing_path(path)?;
-        }
-        let pending = parent.join(format!("preferences-{}.pending", crypto::new_id()?));
-        write_new(
-            &pending,
-            &serde_json::to_vec_pretty(self).map_err(|_| VaultError::Format)?,
-        )?;
-        atomic_replace(&pending, path)
+        save_json(path, self)
     }
     pub fn remember(&mut self, path: PathBuf, alias: String) -> Result<()> {
         if let Some(v) = self.vaults.iter_mut().find(|v| v.path == path) {
@@ -137,6 +126,48 @@ impl Preferences {
         }
         self.vaults.push(RecentVault { path, alias });
         Ok(())
+    }
+}
+
+fn save_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    let parent = path.parent().ok_or(VaultError::InvalidPath)?;
+    fs::create_dir_all(parent)?;
+    check_backing_path(parent)?;
+    if path.exists() {
+        check_backing_path(path)?;
+    }
+    let bytes = serde_json::to_vec_pretty(value).map_err(|_| VaultError::Format)?;
+    let pending = parent.join(format!("preferences-{}.pending", crypto::new_id()?));
+    write_new(&pending, &bytes)?;
+    atomic_replace(&pending, path)
+}
+
+/// Screen-space bounds of the normal window, relative to its saved monitor work area and DPI.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct WindowPlacement {
+    pub(crate) left: i32,
+    pub(crate) top: i32,
+    pub(crate) width: i32,
+    pub(crate) height: i32,
+    pub(crate) work_left: i32,
+    pub(crate) work_top: i32,
+    pub(crate) dpi: u32,
+}
+
+#[cfg(windows)]
+impl WindowPlacement {
+    pub(crate) fn load(preferences: &Path) -> Option<Self> {
+        let path = preferences.with_file_name("window-placement.json");
+        check_backing_path(&path).ok()?;
+        let data = read_bounded(&path, 8 * 1024).ok()?;
+        let placement: Self = serde_json::from_slice(&data).ok()?;
+        (placement.width > 0 && placement.height > 0 && (48..=960).contains(&placement.dpi))
+            .then_some(placement)
+    }
+
+    pub(crate) fn save(self, preferences: &Path) -> Result<()> {
+        save_json(&preferences.with_file_name("window-placement.json"), &self)
     }
 }
 
@@ -180,6 +211,20 @@ mod tests {
         assert_eq!(p.idle_minutes, 15);
         assert!(p.reduced_motion);
         assert!(!p.startup_updates);
+    }
+
+    #[test]
+    fn theme_defaults_to_dark_and_keeps_an_explicit_light_choice() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("preferences.json");
+        assert_eq!(Preferences::load(&path).unwrap().theme, Theme::Dark);
+        fs::write(&path, br#"{"startup_updates":false}"#).unwrap();
+        assert_eq!(Preferences::load(&path).unwrap().theme, Theme::Dark);
+        fs::write(&path, br#"{"theme":"light","startup_updates":false}"#).unwrap();
+        let saved = Preferences::load(&path).unwrap();
+        assert_eq!(saved.theme, Theme::Light);
+        saved.save(&path).unwrap();
+        assert_eq!(Preferences::load(&path).unwrap().theme, Theme::Light);
     }
 
     #[test]
