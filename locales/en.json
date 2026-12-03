@@ -9,6 +9,7 @@
   "empty_hint": "Create your first vault, or open an existing vault folder.",
   "create": "Create vault",
   "open_existing": "Open existing",
+  "tray_open": "Open",
   "settings": "Settings",
   "back": "Back",
   "unlock": "Unlock",

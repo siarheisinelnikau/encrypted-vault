@@ -47,7 +47,8 @@ const WAKE: u32 = WM_APP + 1;
 const RESTORE: u32 = WM_APP + 2;
 const TRAY: u32 = WM_APP + 3;
 const EXIT: u32 = WM_APP + 4;
-const FINISH_SPLASH: u32 = WM_APP + 5;
+const TRAY_ICON_ID: u32 = 1;
+const TRAY_KEY_SELECT: u32 = NIN_SELECT | 1;
 const SS_LEFT: u32 = 0;
 const ANIMATION: usize = 1;
 const SPLASH_TIMER: usize = 2;
@@ -76,6 +77,8 @@ const DOWNLOAD: u16 = 206;
 const RECOVERY: u16 = 207;
 const QUIT: u16 = 208;
 const LOCK_ALL: u16 = 209;
+const TRAY_OPEN: u16 = 212;
+const TRAY_SETTINGS: u16 = 213;
 const SPLASH_LAUNCH: u16 = 210;
 const SPLASH_TRAY: u16 = 211;
 const MESSAGE: u16 = 900;
@@ -964,8 +967,8 @@ impl Ui {
         let mut data: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
         data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
         data.hWnd = self.hwnd;
-        data.uID = 1;
-        data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+        data.uID = TRAY_ICON_ID;
+        data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
         data.uCallbackMessage = TRAY;
         data.hIcon = self.small_icon;
         for (dst, src) in data.szTip.iter_mut().take(127).zip(tip.encode_utf16()) {
@@ -974,6 +977,11 @@ impl Ui {
         let ok =
             unsafe { Shell_NotifyIconW(if self.tray_added { NIM_MODIFY } else { NIM_ADD }, &data) };
         if ok != 0 {
+            if !self.tray_added {
+                data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+                // The original callback format remains valid if the Shell declines this version.
+                unsafe { Shell_NotifyIconW(NIM_SETVERSION, &data) };
+            }
             self.tray_added = true;
             self.tray_tip = tip;
         }
@@ -1011,16 +1019,24 @@ impl Ui {
         }
     }
     fn open_from_tray(&mut self, open: TrayOpen) {
-        if self.showing_splash() {
-            self.stop_splash();
-            self.restore(open);
-        } else if !self.visible() && self.snapshot.preferences.show_splash_from_tray {
+        if let Some(Splash::Live { destination, .. }) = &mut self.splash {
+            // Some Shell versions deliver both a button event and a select notification.
+            if !matches!(open, TrayOpen::Current) {
+                *destination = open;
+            }
+            self.show_window();
+        } else if !self.visible()
+            && self.snapshot.preferences.show_splash_from_tray
+            && self.motion_enabled()
+        {
             self.setup_resources();
             self.clear_controls();
             self.dirty = true;
-            self.splash = Some(Splash::live(open, self.motion_enabled()));
+            self.splash = Some(Splash::live(open));
             self.show_window();
             unsafe { InvalidateRect(self.hwnd, ptr::null(), 0) };
+        } else if self.visible() && matches!(open, TrayOpen::Current) {
+            self.show_window();
         } else {
             self.restore(open);
         }
@@ -1029,20 +1045,15 @@ impl Ui {
         self.system_motion && !self.snapshot.preferences.reduced_motion
     }
     fn splash_painted(&mut self) {
-        if let Some(Splash::Live {
-            animate,
-            first_frame,
-            ..
-        }) = &mut self.splash
+        if let Some(Splash::Live { first_frame, .. }) = &mut self.splash
             && first_frame.is_none()
         {
+            // Submit the first real GDI frame before starting the visible clock.
+            unsafe { GdiFlush() };
             *first_frame = Some(Instant::now());
             // The UI thread paints at most 30 FPS for this finite sequence.
-            unsafe {
-                if !*animate || SetTimer(self.hwnd, SPLASH_TIMER, 33, None) == 0 {
-                    *animate = false;
-                    PostMessageW(self.hwnd, FINISH_SPLASH, 0, 0);
-                }
+            if unsafe { SetTimer(self.hwnd, SPLASH_TIMER, 33, None) } == 0 {
+                self.finish_splash();
             }
         }
     }
@@ -1062,16 +1073,33 @@ impl Ui {
     fn tray_menu(&mut self) {
         unsafe {
             let menu = CreatePopupMenu();
+            if menu.is_null() {
+                return;
+            }
             for (id, key) in [
-                (BACK, "home_title"),
+                (TRAY_OPEN, "tray_open"),
                 (LOCK_ALL, "lock_all"),
-                (SETTINGS, "settings"),
+                (TRAY_SETTINGS, "settings"),
                 (QUIT, "quit"),
             ] {
                 AppendMenuW(menu, MF_STRING, id as usize, wide(self.t(key)).as_ptr());
             }
+            let identifier = NOTIFYICONIDENTIFIER {
+                cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
+                hWnd: self.hwnd,
+                uID: TRAY_ICON_ID,
+                ..std::mem::zeroed()
+            };
+            let mut icon = RECT::default();
             let mut point = POINT::default();
-            GetCursorPos(&mut point);
+            if Shell_NotifyIconGetRect(&identifier, &mut icon) >= 0 {
+                point = POINT {
+                    x: icon.left,
+                    y: icon.top,
+                };
+            } else {
+                GetCursorPos(&mut point);
+            }
             SetForegroundWindow(self.hwnd);
             let id = TrackPopupMenuEx(
                 menu,
@@ -1083,11 +1111,8 @@ impl Ui {
             ) as u16;
             DestroyMenu(menu);
             PostMessageW(self.hwnd, WM_NULL, 0, 0);
-            match id {
-                BACK => self.open_from_tray(TrayOpen::Home),
-                SETTINGS => self.open_from_tray(TrayOpen::Settings),
-                0 => (),
-                _ => self.command(id, 0),
+            if id != 0 {
+                PostMessageW(self.hwnd, WM_COMMAND, usize::from(id), 0);
             }
         }
     }
@@ -1174,7 +1199,12 @@ unsafe fn dispatch_window(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPAR
             0
         }
         WM_COMMAND => {
-            ui.command((wparam & 0xffff) as u16, ((wparam >> 16) & 0xffff) as u16);
+            let id = (wparam & 0xffff) as u16;
+            match (id, lparam) {
+                (TRAY_OPEN, 0) => ui.open_from_tray(TrayOpen::Home),
+                (TRAY_SETTINGS, 0) => ui.open_from_tray(TrayOpen::Settings),
+                _ => ui.command(id, ((wparam >> 16) & 0xffff) as u16),
+            }
             0
         }
         WAKE => {
@@ -1189,9 +1219,21 @@ unsafe fn dispatch_window(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPAR
             0
         }
         TRAY => {
-            match lparam as u32 {
-                WM_LBUTTONUP => ui.open_from_tray(TrayOpen::Current),
-                WM_RBUTTONUP | WM_CONTEXTMENU => ui.tray_menu(),
+            let packed = lparam as u32;
+            let event = packed & 0xffff;
+            let icon = packed >> 16;
+            // Version 4 places the icon ID in lParam; legacy notifications use wParam.
+            match (event, icon) {
+                (WM_LBUTTONUP | NIN_SELECT | TRAY_KEY_SELECT, TRAY_ICON_ID) => {
+                    ui.open_from_tray(TrayOpen::Current);
+                }
+                (WM_LBUTTONUP, 0) if wparam == TRAY_ICON_ID as usize => {
+                    ui.open_from_tray(TrayOpen::Current);
+                }
+                (WM_CONTEXTMENU, TRAY_ICON_ID) => ui.tray_menu(),
+                (WM_RBUTTONUP | WM_CONTEXTMENU, 0) if wparam == TRAY_ICON_ID as usize => {
+                    ui.tray_menu();
+                }
                 _ => (),
             }
             0
@@ -1317,25 +1359,13 @@ unsafe fn dispatch_window(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPAR
         }
         WM_PAINT => {
             if ui.visible() {
-                ui.paint();
-                ui.splash_painted();
+                if ui.paint() {
+                    ui.splash_painted();
+                }
             } else {
                 unsafe {
                     ValidateRect(hwnd, ptr::null());
                 }
-            }
-            0
-        }
-        FINISH_SPLASH => {
-            if matches!(
-                ui.splash,
-                Some(Splash::Live {
-                    animate: false,
-                    first_frame: Some(_),
-                    ..
-                })
-            ) {
-                ui.finish_splash();
             }
             0
         }
@@ -1383,7 +1413,7 @@ unsafe fn dispatch_window(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPAR
                     let mut data: NOTIFYICONDATAW = std::mem::zeroed();
                     data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
                     data.hWnd = hwnd;
-                    data.uID = 1;
+                    data.uID = TRAY_ICON_ID;
                     Shell_NotifyIconW(NIM_DELETE, &data);
                 }
                 PostQuitMessage(0);
@@ -1452,12 +1482,11 @@ fn run_with_visibility(start_in_tray: bool) -> Result<()> {
             0,
         );
     }
-    let splash = (!start_in_tray && preferences.show_splash_on_launch).then(|| {
-        Splash::live(
-            TrayOpen::Current,
-            system_motion != 0 && !preferences.reduced_motion,
-        )
-    });
+    let splash = (!start_in_tray
+        && preferences.show_splash_on_launch
+        && system_motion != 0
+        && !preferences.reduced_motion)
+        .then(|| Splash::live(TrayOpen::Current));
     let ui = Box::new(UiCell {
         state: RefCell::new(Ui {
             hwnd: ptr::null_mut(),

@@ -6,7 +6,7 @@ Encrypted Vault opens a password-protected vault as a drive in Windows File Expl
 
 ## Settings
 
-Settings include the language, theme, reduced motion, preferred drive letter, and optional locking after inactivity. Choose independently whether to show the animated vault on launch or when reopening from the notification area. Click or press Esc to skip it. With reduced motion, the vault appears as a still. Launch `EncryptedVault.exe --tray` to start in the notification area without opening a window. The Updates section shows the installed version and controls automatic and manual update checks.
+Settings include the language, theme, reduced motion, preferred drive letter, and optional locking after inactivity. Choose independently whether to show the animated vault on launch or when reopening from the notification area. Select the tray icon or choose Open from its menu to bring the window back. Click the animation or press Esc to skip it. Reduced motion opens the workspace directly. Launch `EncryptedVault.exe --tray` to start in the notification area without opening a window. The Updates section shows the installed version and controls automatic and manual update checks.
 
 ![Settings showing appearance, drive options, and updates](docs/screenshots/settings.png)
 

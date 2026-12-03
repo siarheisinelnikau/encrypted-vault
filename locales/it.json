@@ -9,6 +9,7 @@
   "empty_hint": "Crea una cassaforte o apri una cartella esistente.",
   "create": "Crea cassaforte",
   "open_existing": "Apri esistente",
+  "tray_open": "Apri",
   "settings": "Impostazioni",
   "back": "Indietro",
   "unlock": "Sblocca",

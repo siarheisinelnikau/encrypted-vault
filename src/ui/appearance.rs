@@ -165,16 +165,21 @@ impl Ui {
         }
     }
 
-    pub(super) fn paint(&mut self) {
+    pub(super) fn paint(&mut self) -> bool {
         unsafe {
             let mut paint = PAINTSTRUCT::default();
             let dc = BeginPaint(self.hwnd, &mut paint);
-            if self.showing_splash() {
-                splash::paint_buffered(self, dc);
-            } else {
-                self.draw_background(dc);
+            let area = paint.rcPaint;
+            let mut splash_presented = false;
+            if !dc.is_null() && area.left < area.right && area.top < area.bottom {
+                if self.showing_splash() {
+                    splash_presented = splash::paint_buffered(self, dc);
+                } else {
+                    self.draw_background(dc);
+                }
             }
             EndPaint(self.hwnd, &paint);
+            splash_presented
         }
     }
     pub(super) fn draw_background(&mut self, dc: HDC) {

@@ -44,8 +44,9 @@ pub fn screenshot(args: &[std::ffi::OsString]) -> Result<()> {
     let screen = args[3].to_str().ok_or(VaultError::InvalidPath)?;
     let splash = match screen {
         "splash-start" => Some(0),
-        "splash" | "splash-reveal" => Some(940),
-        "splash-handoff" => Some(1210),
+        "splash" | "splash-reveal" => Some(820),
+        "splash-locked" => Some(1730),
+        "splash-handoff" => Some(1940),
         _ => None,
     }
     .map(|ms| Splash::Capture(Duration::from_millis(ms)));

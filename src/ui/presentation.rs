@@ -18,30 +18,27 @@ pub(super) enum TrayOpen {
     Settings,
 }
 
-pub(super) const SPLASH_DURATION: Duration = Duration::from_millis(1320);
+pub(super) const SPLASH_DURATION: Duration = Duration::from_millis(2040);
 
 #[derive(Clone, Copy)]
 pub(super) enum Splash {
     Live {
         destination: TrayOpen,
-        animate: bool,
         first_frame: Option<Instant>,
     },
     Capture(Duration),
 }
 
 impl Splash {
-    pub(super) fn live(destination: TrayOpen, animate: bool) -> Self {
+    pub(super) fn live(destination: TrayOpen) -> Self {
         Self::Live {
             destination,
-            animate,
             first_frame: None,
         }
     }
 
     pub(super) fn time(self, now: Instant) -> Duration {
         match self {
-            Self::Live { animate: false, .. } => Duration::from_millis(880),
             Self::Live { first_frame, .. } => {
                 first_frame.map_or(Duration::ZERO, |start| now - start)
             }

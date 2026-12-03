@@ -9,6 +9,7 @@
   "empty_hint": "Créez un coffre ou ouvrez un dossier de coffre existant.",
   "create": "Créer un coffre",
   "open_existing": "Ouvrir un coffre",
+  "tray_open": "Ouvrir",
   "settings": "Paramètres",
   "back": "Retour",
   "unlock": "Déverrouiller",
