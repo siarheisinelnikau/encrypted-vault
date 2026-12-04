@@ -7,7 +7,7 @@ use super::{
     splash, wide,
 };
 use crate::{error::Result, preferences::Theme};
-use std::ptr;
+use std::{ptr, time::Instant};
 use windows_sys::Win32::{
     Foundation::{HINSTANCE, RECT},
     Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*},
@@ -161,6 +161,7 @@ impl Ui {
                 DEFAULT_PITCH as u32,
                 name.as_ptr(),
             );
+            self.workspace = None;
             self.background = CreateSolidBrush(self.palette().background);
             self.surface = CreateSolidBrush(self.palette().surface);
             let dark: i32 = (self.snapshot.preferences.theme == Theme::Dark) as i32;
@@ -168,31 +169,53 @@ impl Ui {
         }
     }
 
-    pub(super) fn paint(&mut self) -> bool {
+    /// Paints the window. For a splash frame, answers whether it reached the window.
+    pub(super) fn paint(&mut self) -> Option<bool> {
         unsafe {
             let mut paint = PAINTSTRUCT::default();
             let dc = BeginPaint(self.hwnd, &mut paint);
             let area = paint.rcPaint;
-            let splash_presented = !dc.is_null()
-                && area.left < area.right
-                && area.top < area.bottom
-                && self.draw_background(dc);
+            let splash = if !dc.is_null() && area.left < area.right && area.top < area.bottom {
+                self.draw_background(dc)
+            } else {
+                None
+            };
             EndPaint(self.hwnd, &paint);
-            splash_presented
+            splash
         }
     }
-    pub(super) fn draw_background(&mut self, dc: HDC) -> bool {
+    /// Draws the splash or the page background. For a splash frame, answers whether it drew.
+    pub(super) fn draw_background(&mut self, dc: HDC) -> Option<bool> {
         let mut rect = RECT::default();
         unsafe { GetClientRect(self.hwnd, &mut rect) };
         self.paints += 1;
         if let Some(playback) = self.splash {
-            return splash::paint(self, dc, rect, playback);
+            let now = Instant::now();
+            let scale = self.dpi_scale();
+            let scene = splash::Scene::new(
+                playback.time(now).as_secs_f32() * 1000.0,
+                playback.dismissal(now),
+                rect.right as f32 / scale,
+                rect.bottom as f32 / scale,
+            );
+            if scene.needs_workspace()
+                && self
+                    .workspace
+                    .as_ref()
+                    .is_none_or(|page| (page.width, page.height) != (rect.right, rect.bottom))
+            {
+                self.print_requested = true;
+            }
+            let mut stage = std::mem::take(&mut self.stage);
+            let painted = splash::paint(self, &mut stage, dc, rect, &scene);
+            self.stage = stage;
+            return Some(painted);
         }
-        self.draw_workspace_background(dc, rect, self.page);
-        false
+        self.draw_workspace_background(dc, rect);
+        None
     }
 
-    pub(super) fn draw_workspace_background(&self, dc: HDC, rect: RECT, page: Page) {
+    pub(super) fn draw_workspace_background(&self, dc: HDC, rect: RECT) {
         unsafe {
             FillRect(dc, &rect, self.background);
             SetBkMode(dc, TRANSPARENT as i32);
@@ -262,7 +285,7 @@ impl Ui {
                     );
                 }
             }
-            if page == Page::Home && self.snapshot.preferences.vaults.is_empty() {
+            if self.page == Page::Home && self.snapshot.preferences.vaults.is_empty() {
                 self.draw_empty_panel(dc, rect.right);
             }
         }

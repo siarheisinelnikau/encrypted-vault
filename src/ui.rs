@@ -1,15 +1,17 @@
 //! Native Win32 controls and CPU GDI drawing. GetMessage sleeps between real events.
 mod appearance;
+mod canvas;
 mod controls;
 mod instance;
 mod placement;
 mod presentation;
+mod raster;
 mod screenshot;
 mod splash;
 mod views;
 
 use appearance::{Icons, Palette};
-use presentation::{Page, SPLASH_DURATION, Splash, TrayOpen, UpdateView};
+use presentation::{Page, Splash, TrayOpen, UpdateView};
 pub use screenshot::screenshot;
 
 use crate::{
@@ -53,6 +55,8 @@ const TRAY_ICON_ID: u32 = 1;
 const TRAY_KEY_SELECT: u32 = NIN_SELECT | 1;
 const SS_LEFT: u32 = 0;
 const SPLASH_TIMER: usize = 2;
+// The scene follows the wall clock; this only sets how often it paints.
+const SPLASH_FRAME_MS: u32 = 15;
 const WINDOW_PLACEMENT_TIMER: usize = 3;
 const PRIMARY: u16 = 100;
 const OPEN_DRIVE: u16 = 101;
@@ -120,6 +124,14 @@ struct Ui {
     backend: Option<Backend>,
     page: Page,
     splash: Option<Splash>,
+    /// The page printed for the splash to reveal, while its controls stay hidden.
+    workspace: Option<canvas::Surface>,
+    /// The back buffer and backdrop that the splash keeps between frames.
+    stage: splash::Stage,
+    /// The splash needs the page printed once the window state is no longer borrowed.
+    print_requested: bool,
+    /// The page replaced the splash and paints at once, with all of its controls together.
+    repaint_requested: bool,
     selected: usize,
     path: String,
     message: &'static str,
@@ -166,6 +178,9 @@ impl Ui {
     }
     fn scale(&self, n: i32) -> i32 {
         ((n as i64 * unsafe { GetDpiForWindow(self.hwnd) }.max(96) as i64 + 48) / 96) as i32
+    }
+    fn dpi_scale(&self) -> f32 {
+        unsafe { GetDpiForWindow(self.hwnd) }.max(96) as f32 / 96.0
     }
     fn logical_size(&self) -> (i32, i32) {
         let mut r = RECT::default();
@@ -385,10 +400,8 @@ impl Ui {
             }
         }
     }
+    /// Builds the page's controls. While the splash plays they stay hidden under it.
     fn build_controls(&mut self) {
-        if self.showing_splash() {
-            return;
-        }
         self.clear_secrets();
         let previous = std::mem::take(&mut self.controls);
         self.next_label = 1000;
@@ -435,7 +448,22 @@ impl Ui {
             unsafe { DestroyWindow(control.hwnd) };
         }
         self.dirty = false;
+        self.workspace = None;
         unsafe { InvalidateRect(self.hwnd, ptr::null(), 0) };
+    }
+
+    /// Whether the page shows this control; the drive actions depend on the selected vault.
+    fn shows(&self, id: u16) -> bool {
+        let mounted = self.mounted_letter().is_some();
+        !((id == OPEN_DRIVE && !mounted) || (id == FORGET && mounted))
+    }
+
+    fn shown_controls(&self) -> Vec<(u16, HWND)> {
+        self.controls
+            .iter()
+            .filter(|&(&id, _)| self.shows(id))
+            .map(|(&id, control)| (id, control.hwnd))
+            .collect()
     }
 
     fn control_rect(&self, r: Placement) -> RECT {
@@ -467,7 +495,6 @@ impl Ui {
     }
 
     fn layout(&self, previous: Option<&BTreeMap<u16, Control>>) {
-        let mounted = self.mounted_letter().is_some();
         let mut positions =
             Vec::with_capacity(self.controls.len() + previous.map_or(0, BTreeMap::len));
         if let Some(previous) = previous {
@@ -482,7 +509,7 @@ impl Ui {
         for (&id, control) in &self.controls {
             let visibility = if previous.is_none() {
                 0
-            } else if (id == OPEN_DRIVE && !mounted) || (id == FORGET && mounted) {
+            } else if self.showing_splash() || !self.shows(id) {
                 SWP_HIDEWINDOW
             } else {
                 SWP_SHOWWINDOW
@@ -555,6 +582,7 @@ impl Ui {
         if control.is_null() {
             return;
         }
+        self.workspace = None;
         unsafe {
             SetWindowTextW(control, wide(&self.message_text()).as_ptr());
             InvalidateRect(control, ptr::null(), 1);
@@ -1086,10 +1114,10 @@ impl Ui {
         }
     }
     fn open_from_tray(&mut self, open: TrayOpen) {
-        if let Some(Splash::Live { destination, .. }) = &mut self.splash {
+        if self.showing_splash() {
             // Some Shell versions deliver both a button event and a select notification.
             if !matches!(open, TrayOpen::Current) {
-                *destination = open;
+                self.open_view(open);
             }
             self.show_window();
         } else if !self.visible()
@@ -1099,8 +1127,10 @@ impl Ui {
             self.setup_resources();
             self.clear_controls();
             self.dirty = true;
-            self.splash = Some(Splash::live(open));
+            self.splash = Some(Splash::LIVE);
             self.show_window();
+            // The page is laid out at once, hidden until the iris of the splash reveals it.
+            self.open_view(open);
             unsafe { InvalidateRect(self.hwnd, ptr::null(), 0) };
         } else if self.visible() && matches!(open, TrayOpen::Current) {
             self.show_window();
@@ -1136,22 +1166,52 @@ impl Ui {
             unsafe { GdiFlush() };
             *first_frame = Some(Instant::now());
             // One finite timer drives the scene. The steady workspace has no animation timer.
-            if unsafe { SetTimer(self.hwnd, SPLASH_TIMER, 24, None) } == 0 {
+            if unsafe { SetTimer(self.hwnd, SPLASH_TIMER, SPLASH_FRAME_MS, None) } == 0 {
                 self.finish_splash();
             }
         }
     }
-    fn stop_splash(&mut self) -> Option<TrayOpen> {
-        let Some(Splash::Live { destination, .. }) = self.splash.take() else {
-            return None;
-        };
+    fn end_splash(&mut self) -> bool {
+        if self.splash.take().is_none() {
+            return false;
+        }
         unsafe { KillTimer(self.hwnd, SPLASH_TIMER) };
-        self.dirty = true;
-        Some(destination)
+        self.workspace = None;
+        self.stage = splash::Stage::default();
+        self.print_requested = false;
+        true
     }
+    /// Interrupts the splash; the page is built again when the window next shows.
+    fn stop_splash(&mut self) {
+        if self.end_splash() {
+            self.dirty = true;
+        }
+    }
+    /// Ends the splash and shows the page it revealed.
     fn finish_splash(&mut self) {
-        if let Some(destination) = self.stop_splash() {
-            self.open_view(destination);
+        if !self.end_splash() {
+            return;
+        }
+        if self.dirty {
+            self.build_controls();
+        } else {
+            self.layout(Some(&BTreeMap::new()));
+            unsafe { InvalidateRect(self.hwnd, ptr::null(), 0) };
+        }
+        self.repaint_requested = true;
+    }
+    /// A click or a key runs the ending of the splash at once.
+    fn dismiss_splash(&mut self) {
+        let Some(splash) = &mut self.splash else {
+            return;
+        };
+        if !splash.started() {
+            self.finish_splash();
+            return;
+        }
+        splash.dismiss(Instant::now());
+        if self.workspace.is_none() {
+            self.print_requested = true;
         }
     }
     fn tray_menu(&mut self) {
@@ -1226,6 +1286,37 @@ unsafe extern "system" fn window_proc(
             if cell.pending_restore.replace(false) {
                 unsafe {
                     PostMessageW(hwnd, RESTORE, 0, 0);
+                }
+            }
+            // Owner-drawn controls print through this window procedure, so the page is printed
+            // only while no callback holds the window state.
+            let print = cell
+                .state
+                .try_borrow_mut()
+                .is_ok_and(|mut ui| std::mem::take(&mut ui.print_requested));
+            let repaint = cell
+                .state
+                .try_borrow_mut()
+                .is_ok_and(|mut ui| std::mem::take(&mut ui.repaint_requested));
+            if repaint {
+                // The window and its controls paint in one pass, so no frame shows a control
+                // before it has drawn itself over the last frame of the splash.
+                unsafe {
+                    RedrawWindow(
+                        hwnd,
+                        ptr::null(),
+                        ptr::null_mut(),
+                        RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+                    )
+                };
+            }
+            if print {
+                let workspace = screenshot::print_workspace(cell, hwnd);
+                if let Ok(mut ui) = cell.state.try_borrow_mut()
+                    && ui.showing_splash()
+                {
+                    ui.workspace = workspace;
+                    unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
                 }
             }
         }
@@ -1358,14 +1449,14 @@ unsafe fn dispatch_window(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPAR
             0
         }
         WM_LBUTTONDOWN if ui.showing_splash() => {
-            ui.finish_splash();
+            ui.dismiss_splash();
             0
         }
         WM_KEYDOWN
             if ui.showing_splash()
                 && [VK_ESCAPE, VK_RETURN, VK_SPACE].contains(&(wparam as u16)) =>
         {
-            ui.finish_splash();
+            ui.dismiss_splash();
             0
         }
         WM_CLOSE => {
@@ -1465,7 +1556,7 @@ unsafe fn dispatch_window(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPAR
             if !ui.visible() {
                 ui.stop_splash();
             } else if let Some(splash) = ui.splash {
-                if splash.time(Instant::now()) >= SPLASH_DURATION {
+                if splash.finished(Instant::now()) {
                     ui.finish_splash();
                 } else {
                     unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
@@ -1475,8 +1566,11 @@ unsafe fn dispatch_window(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPAR
         }
         WM_PAINT => {
             if ui.visible() {
-                if ui.paint() {
-                    ui.splash_painted();
+                match ui.paint() {
+                    Some(true) => ui.splash_painted(),
+                    // Without a drawing surface the splash shows the page at once.
+                    Some(false) => ui.finish_splash(),
+                    None => (),
                 }
             } else {
                 unsafe {
@@ -1598,12 +1692,14 @@ fn run_with_visibility(start_in_tray: bool) -> Result<()> {
     if unsafe { RegisterClassW(&window_class) } == 0 {
         return Err(std::io::Error::last_os_error().into());
     }
+    // The splash draws with GDI+; it stays running until the window has gone.
+    let _gdiplus = canvas::GdiPlus::start();
     let system_motion = windows_animations_enabled();
     let splash = (!start_in_tray
         && preferences.show_splash_on_launch
         && system_motion
         && !preferences.reduced_motion)
-        .then(|| Splash::live(TrayOpen::Current));
+        .then_some(Splash::LIVE);
     let ui = Box::new(UiCell {
         state: RefCell::new(Ui {
             hwnd: ptr::null_mut(),
@@ -1624,6 +1720,10 @@ fn run_with_visibility(start_in_tray: bool) -> Result<()> {
             backend: None,
             page: Page::Home,
             splash,
+            workspace: None,
+            stage: splash::Stage::default(),
+            print_requested: false,
+            repaint_requested: false,
             selected: 0,
             path: String::new(),
             message: initial_message,

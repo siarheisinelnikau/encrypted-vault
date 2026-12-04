@@ -2,7 +2,6 @@
   "app_title": "Encrypted Vault",
   "tagline": "Private files. A familiar drive.",
   "starting": "Preparing your vaults…",
-  "splash_skip": "Click or press Esc to skip",
   "home_title": "Your vaults",
   "home_hint": "Unlock a vault to use it in Explorer and your apps.",
   "empty_title": "A private place for your files",

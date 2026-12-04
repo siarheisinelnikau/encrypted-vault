@@ -1,5 +1,6 @@
 //! View state and user-facing update status, independent of Win32 controls.
 
+use super::splash::{DISMISS_MS, DURATION_MS};
 use crate::{i18n::text, preferences::Language, updates};
 use std::time::{Duration, Instant};
 
@@ -18,48 +19,70 @@ pub(super) enum TrayOpen {
     Settings,
 }
 
-pub(super) const SPLASH_DURATION: Duration = Duration::from_millis(2040);
-
+/// The clock of the startup scene. It starts with the first frame that reaches the window and
+/// follows the wall clock, so a late paint skips frames instead of stretching the scene.
 #[derive(Clone, Copy)]
 pub(super) enum Splash {
     Live {
-        destination: TrayOpen,
         first_frame: Option<Instant>,
+        /// A click or a key asked for the ending at this time.
+        dismissed: Option<Instant>,
     },
     Capture(Duration),
 }
 
 impl Splash {
-    pub(super) fn live(destination: TrayOpen) -> Self {
-        Self::Live {
-            destination,
-            first_frame: None,
-        }
-    }
+    pub(super) const LIVE: Self = Self::Live {
+        first_frame: None,
+        dismissed: None,
+    };
 
-    pub(super) fn target_page(self, current: Page) -> Page {
-        match self {
+    pub(super) fn started(self) -> bool {
+        matches!(
+            self,
             Self::Live {
-                destination: TrayOpen::Home,
+                first_frame: Some(_),
                 ..
-            } => Page::Home,
-            Self::Live {
-                destination: TrayOpen::Settings,
-                ..
-            } => Page::Settings,
-            _ => current,
-        }
+            }
+        )
     }
 
     pub(super) fn time(self, now: Instant) -> Duration {
         match self {
             Self::Live { first_frame, .. } => {
-                first_frame.map_or(Duration::ZERO, |start| now - start)
+                first_frame.map_or(Duration::ZERO, |start| now.saturating_duration_since(start))
             }
             Self::Capture(time) => time,
         }
     }
+
+    /// Runs the ending from now on; a later request does not restart it.
+    pub(super) fn dismiss(&mut self, now: Instant) {
+        if let Self::Live {
+            dismissed: dismissed @ None,
+            ..
+        } = self
+        {
+            *dismissed = Some(now);
+        }
+    }
+
+    /// How far a requested ending has run, 0..1.
+    pub(super) fn dismissal(self, now: Instant) -> f32 {
+        match self {
+            Self::Live {
+                dismissed: Some(at),
+                ..
+            } => (now.saturating_duration_since(at).as_secs_f32() * 1000.0 / DISMISS_MS).min(1.0),
+            _ => 0.0,
+        }
+    }
+
+    pub(super) fn finished(self, now: Instant) -> bool {
+        self.time(now).as_secs_f32() * 1000.0 >= DURATION_MS || self.dismissal(now) >= 1.0
+    }
 }
+
 #[derive(Clone)]
 pub(super) enum UpdateView {
     Idle,

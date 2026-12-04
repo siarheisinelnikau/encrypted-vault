@@ -1,7 +1,9 @@
 //! Isolated render-save-exit using the application’s actual Win32 controls and GDI resources.
 
 use super::{
-    CONFIRM, Icons, PASSWORD, PATH, Page, Splash, Ui, UiCell, UpdateView, wide, window_proc,
+    CONFIRM, Icons, PASSWORD, PATH, Page, Splash, Ui, UiCell, UpdateView,
+    canvas::{GdiPlus, Surface},
+    wide, window_proc,
 };
 use crate::{
     app::Snapshot,
@@ -37,11 +39,13 @@ pub fn screenshot(args: &[std::ffi::OsString]) -> Result<()> {
         return Err(VaultError::InvalidPath);
     }
     let screen = args[3].to_str().ok_or(VaultError::InvalidPath)?;
+    // Milliseconds into the splash: the door arriving, the charge once it is unlocked, the
+    // door swinging open and the iris opening onto the page.
     let splash = match screen {
         "splash-start" => Some(0),
-        "splash" | "splash-reveal" => Some(820),
-        "splash-locked" => Some(1730),
-        "splash-handoff" => Some(1940),
+        "splash" => Some(800),
+        "splash-open" => Some(1180),
+        "splash-handoff" => Some(1400),
         _ => None,
     }
     .map(|ms| Splash::Capture(Duration::from_millis(ms)));
@@ -73,6 +77,7 @@ pub fn screenshot(args: &[std::ffi::OsString]) -> Result<()> {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32);
     }
+    let _gdiplus = GdiPlus::start();
     let instance = unsafe { GetModuleHandleW(ptr::null()) };
     let icons = Icons::load(instance)?;
     let icon = icons.large;
@@ -123,6 +128,10 @@ pub fn screenshot(args: &[std::ffi::OsString]) -> Result<()> {
             backend: None,
             page,
             splash,
+            workspace: None,
+            stage: super::splash::Stage::default(),
+            print_requested: false,
+            repaint_requested: false,
             selected: 0,
             path: if screen == "open" {
                 "C:\\Vault fixtures\\Personal"
@@ -191,43 +200,59 @@ pub fn screenshot(args: &[std::ffi::OsString]) -> Result<()> {
 
 fn capture_client(ui: &UiCell, hwnd: HWND, path: &std::path::Path) -> Result<()> {
     use crate::error::VaultError;
+    let mut rect = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut rect) };
+    let (width, height) = (rect.right, rect.bottom);
+    if width <= 0 || height <= 0 || width > 4096 || height > 4096 {
+        return Err(VaultError::TooLarge);
+    }
+    let splash = ui.state.borrow().showing_splash();
+    if splash {
+        // The splash reveals the printed page while its controls stay hidden.
+        let workspace = print_workspace(ui, hwnd);
+        ui.state.borrow_mut().workspace = workspace;
+    }
+    let surface = Surface::new(width, height).ok_or_else(std::io::Error::last_os_error)?;
     unsafe {
-        let mut rect = RECT::default();
-        GetClientRect(hwnd, &mut rect);
-        let width = rect.right;
-        let height = rect.bottom;
-        if width <= 0 || height <= 0 || width > 4096 || height > 4096 {
-            return Err(VaultError::TooLarge);
-        }
-        let reference = GetDC(hwnd);
-        let dc = CreateCompatibleDC(reference);
-        ReleaseDC(hwnd, reference);
-        let mut info: BITMAPINFO = std::mem::zeroed();
-        info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-        info.bmiHeader.biWidth = width;
-        info.bmiHeader.biHeight = -height;
-        info.bmiHeader.biPlanes = 1;
-        info.bmiHeader.biBitCount = 32;
-        info.bmiHeader.biCompression = BI_RGB;
-        let mut pixels = ptr::null_mut();
-        let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut pixels, ptr::null_mut(), 0);
-        if dc.is_null() || bitmap.is_null() || pixels.is_null() {
-            if !dc.is_null() {
-                DeleteDC(dc);
-            }
-            return Err(std::io::Error::last_os_error().into());
-        }
-        let old = SelectObject(dc, bitmap);
-        SendMessageW(hwnd, WM_PRINTCLIENT, dc as usize, PRF_CLIENT as isize);
-        let controls: Vec<_> = ui
-            .state
-            .borrow()
-            .controls
-            .iter()
-            .map(|(&id, c)| (id, c.hwnd))
-            .filter(|&(_, control)| GetWindowLongW(control, GWL_STYLE) as u32 & WS_VISIBLE != 0)
-            .collect();
-        for (id, control) in controls {
+        SendMessageW(
+            hwnd,
+            WM_PRINTCLIENT,
+            surface.dc() as usize,
+            PRF_CLIENT as isize,
+        )
+    };
+    if !splash {
+        print_controls(ui, hwnd, surface.dc());
+    }
+    let mut rgba = surface.pixels().to_vec();
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+        pixel[3] = 255;
+    }
+    crate::capture::save_png(path, width as u32, height as u32, &rgba)
+}
+
+/// Prints the page as it shows without the splash: the window background and every control the
+/// page shows, including controls that stay hidden while the splash plays over them.
+pub(super) fn print_workspace(cell: &UiCell, hwnd: HWND) -> Option<Surface> {
+    let mut client = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut client) };
+    let surface = Surface::new(client.right, client.bottom)?;
+    cell.state
+        .try_borrow()
+        .ok()?
+        .draw_workspace_background(surface.dc(), client);
+    print_controls(cell, hwnd, surface.dc());
+    Some(surface)
+}
+
+/// Prints each control the page shows at its place in the client area. No borrow of the window
+/// state is held while a control prints, so owner-drawn controls can paint through the parent.
+fn print_controls(cell: &UiCell, hwnd: HWND, dc: HDC) {
+    let controls = cell.state.borrow().shown_controls();
+    for (id, control) in controls {
+        // SAFETY: the controls are live children of hwnd and the DC belongs to the caller.
+        unsafe {
             let mut bounds = RECT::default();
             GetWindowRect(control, &mut bounds);
             let mut origin = POINT {
@@ -252,7 +277,7 @@ fn capture_client(ui: &UiCell, hwnd: HWND, path: &std::path::Path) -> Result<()>
             );
             if [PATH, PASSWORD, CONFIRM].contains(&id) {
                 print_edit(
-                    &ui.state.borrow(),
+                    &cell.state.borrow(),
                     id,
                     dc,
                     bounds.right - bounds.left,
@@ -261,18 +286,6 @@ fn capture_client(ui: &UiCell, hwnd: HWND, path: &std::path::Path) -> Result<()>
             }
             RestoreDC(dc, saved);
         }
-        GdiFlush();
-        let bytes =
-            std::slice::from_raw_parts(pixels as *const u8, width as usize * height as usize * 4);
-        let mut rgba = bytes.to_vec();
-        for pixel in rgba.as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
-            pixel[3] = 255;
-        }
-        SelectObject(dc, old);
-        DeleteObject(bitmap);
-        DeleteDC(dc);
-        crate::capture::save_png(path, width as u32, height as u32, &rgba)
     }
 }
 
